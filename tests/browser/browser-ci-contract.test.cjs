@@ -287,10 +287,12 @@ test('browser failure reports retain exact overflow offender geometry and no-Jav
   assert.match(overflowDiagnostics, /candidates\.slice\(0, 8\)/, 'failure output must cap the number of detailed offenders');
   assert.match(learnerSpec, /const serverSubmissionTimeoutMs = 60_000/);
   assert.match(learnerSpec, /test\.setTimeout\(150_000\)/);
-  assert.match(learnerSpec, /await submitButton\.scrollIntoViewIfNeeded\(\{ timeout: serverSubmissionTimeoutMs \}\)/,
-    'the no-JavaScript submit test must use bounded browser scrolling on the actual submit control');
-  assert.match(learnerSpec, /No-JavaScript submit control remained outside the viewport after browser scrolling/,
-    'scroll failure output must include sanitized viewport and control geometry');
+  assert.match(learnerSpec, /await noJsPage\.mouse\.wheel\(0, deltaY\)/,
+    'the no-JavaScript submit flow must use bounded user-like scrolling');
+  assert.match(learnerSpec, /method: 'bounded-user-wheel'/,
+    'scroll diagnostics must identify the user-like scrolling method');
+  assert.match(learnerSpec, /No-JavaScript submit control remained outside the viewport after bounded wheel input/,
+    'scroll failure output must include bounded wheel progress and sanitized viewport/control geometry');
   assert.match(learnerSpec, /No-JavaScript submit control geometry did not stabilize after browser scrolling/,
     'the submit click must wait for stable control geometry');
   assert.match(learnerSpec, /await submitButton\.click\(\{ noWaitAfter: true, timeout: serverSubmissionTimeoutMs \}\)/,
@@ -317,6 +319,15 @@ test('browser failure reports retain exact overflow offender geometry and no-Jav
     'no-JavaScript diagnostics must not wait for page animation callbacks that are disabled with page scripts');
   assert.match(learnerSpec, /await noJsPage\.waitForTimeout\(50\)/,
     'submit-control stability samples must use Playwright-side timing in a JavaScript-disabled context');
+  assert.match(learnerSpec, /await noJsPage\.mouse\.wheel\(0, deltaY\)/,
+    'the JavaScript-disabled submit flow must reach the control through bounded user-like scrolling');
+  assert.match(learnerSpec, /method: 'bounded-user-wheel'/);
+  assert.doesNotMatch(learnerSpec, /submitButton\.scrollIntoViewIfNeeded/,
+    'smooth document scrolling must not trap Playwright actionability before the submit click');
+  assert.match(learnerSpec, /await submitButton\.click\(\{ noWaitAfter: true, timeout: serverSubmissionTimeoutMs \}\)/,
+    'quiz submission must still use the real submit-button pointer action');
+  assert.match(learnerSpec, /POST lifecycle wait expired/,
+    'the real form POST must remain part of the no-JavaScript regression');
   assert.doesNotMatch(noJsDiagnosticSource, /\.value\b|\.textContent\b|\.innerHTML\b/,
     'submit-control diagnostics must not collect submitted values or rendered private text');
   const responsiveDiagnosticStart = learnerSpec.indexOf('async function assertResponsiveSurface');

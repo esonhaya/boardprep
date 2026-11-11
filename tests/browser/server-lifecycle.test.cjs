@@ -199,7 +199,10 @@ test('private browser fixture handoff fails closed when a prior path already exi
     });
     assert.equal(exit.code, 1, 'the server must refuse an existing private handoff instead of overwriting it');
     assert.equal(fs.readFileSync(privateFixturePath, 'utf8'), sentinel);
-    assert.match(errors, /Unable to create the private browser fixture handoff securely/);
+    assert.match(errors, /Unable to create the private browser fixture handoff securely\. stage=OPEN code=EEXIST/,
+      'handoff startup diagnostics should report a safe filesystem stage and error code without exposing paths or fixture data');
+    assert.doesNotMatch(errors, /password|token|cookie|csrf|[A-Za-z]:\\\\|\/home\//i,
+      'handoff diagnostics must not include secrets or private filesystem paths');
     assert.deepEqual(fs.readdirSync(fixtureParent).sort(), ['evidence', 'evidence.private.json'], 'fixture setup failure must remove its private temporary tree while preserving the caller-owned evidence directory');
     assert.deepEqual(fs.readdirSync(evidenceDirectory), [], 'failed startup must not put private handoff data in the evidence directory');
   } finally {

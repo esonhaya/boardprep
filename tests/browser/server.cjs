@@ -97,9 +97,11 @@ if (academicSeed.status !== 0) {
 if (privateFixturePath) {
   let descriptor = null;
   let created = false;
+  let handoffStage = 'OPEN';
   try {
     descriptor = fs.openSync(privateFixturePath, 'wx', 0o600);
     created = true;
+    handoffStage = 'WRITE';
     fs.writeFileSync(descriptor, JSON.stringify({
       storage: authStorage,
       sessions: authSessionStorage,
@@ -112,12 +114,16 @@ if (privateFixturePath) {
         sessions: accountAuthSessionStorage,
       },
     }) + '\n');
+    handoffStage = 'CHMOD';
     fs.fchmodSync(descriptor, 0o600);
-  } catch {
+  } catch (error) {
     if (descriptor !== null) fs.closeSync(descriptor);
     if (created) fs.rmSync(privateFixturePath, { force: true });
     fs.rmSync(temporaryRoot, { recursive: true, force: true });
-    process.stderr.write('Unable to create the private browser fixture handoff securely.\n');
+    const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code)
+      ? error.code
+      : 'UNKNOWN';
+    process.stderr.write(`Unable to create the private browser fixture handoff securely. stage=${handoffStage} code=${code}\n`);
     process.exit(1);
   }
   fs.closeSync(descriptor);

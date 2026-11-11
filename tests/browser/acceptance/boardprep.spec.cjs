@@ -1040,12 +1040,45 @@ test.describe('BoardPrep learner browser acceptance', () => {
         let submitPhase = 'submit-click';
         try {
           const submitButton = noJsPage.locator('#start-session-button');
-          // Scroll the actual submit control into view, then use a real pointer
-          // click. This works with whichever browser scroll owner contains the
-          // form and records sanitized geometry if scrolling does not settle.
+          // A scripted scrollIntoViewIfNeeded can be left waiting for a stable
+          // box when the page's html{scroll-behavior:smooth} rule animates the
+          // document. Use bounded real wheel input, then retain the real pointer
+          // click and sanitized geometry checks. This also works with JS off.
           const beforeScroll = await getSubmitControlDiagnostics();
-          if (!beforeScroll.button.inViewport) await submitButton.scrollIntoViewIfNeeded({ timeout: serverSubmissionTimeoutMs });
-          const afterScrollFirst = await getSubmitControlDiagnostics();
+          scrollObservation = {
+            method: 'bounded-user-wheel',
+            ownerBefore: beforeScroll.scrollOwner,
+            documentScrollYBefore: beforeScroll.viewport.scrollY,
+            wheelSteps: [],
+          };
+          let afterScrollFirst = beforeScroll;
+          for (let attempt = 0; attempt < 12 && !afterScrollFirst.button.inViewport; attempt += 1) {
+            const viewportHeight = Math.max(1, afterScrollFirst.viewport.clientHeight);
+            const deltaY = afterScrollFirst.button.rect.top < 0
+              ? -Math.max(120, Math.min(600, Math.floor(viewportHeight * 0.7)))
+              : Math.max(120, Math.min(600, Math.floor(viewportHeight * 0.7)));
+            const scrollYBefore = afterScrollFirst.viewport.scrollY;
+            await noJsPage.mouse.wheel(0, deltaY);
+            await noJsPage.waitForTimeout(75);
+            const nextSample = await getSubmitControlDiagnostics();
+            scrollObservation.wheelSteps.push({
+              attempt: attempt + 1,
+              deltaY,
+              scrollYBefore,
+              scrollYAfter: nextSample.viewport.scrollY,
+              targetTop: nextSample.button.rect?.top ?? null,
+              targetBottom: nextSample.button.rect?.bottom ?? null,
+              inViewport: nextSample.button.inViewport,
+            });
+            const moved = nextSample.viewport.scrollY !== scrollYBefore
+              || nextSample.scrollAncestors.some((ancestor, index) =>
+                ancestor.scrollTop !== afterScrollFirst.scrollAncestors[index]?.scrollTop);
+            afterScrollFirst = nextSample;
+            if (!moved && !afterScrollFirst.button.inViewport) break;
+          }
+          if (!afterScrollFirst.button.inViewport) {
+            throw new Error(`No-JavaScript submit control remained outside the viewport after bounded wheel input: ${JSON.stringify({ scrollObservation, submitControl: afterScrollFirst })}`);
+          }
           // Measure stability from Playwright's Node-side clock. Page-side
           // requestAnimationFrame never fires in this JavaScript-disabled
           // context, so diagnostics must not await it.
@@ -1075,19 +1108,15 @@ test.describe('BoardPrep learner browser acceptance', () => {
               `Browser scroll did not move the document or a scrollable ancestor: ${JSON.stringify({ beforeScroll, afterScroll })}`)
               .toBeTruthy();
           }
-          scrollObservation = {
-            timerMode,
-            ownerBefore: beforeScroll.scrollOwner,
-            ownerAfter: afterScroll.scrollOwner,
-            documentScrollYBefore: beforeScroll.viewport.scrollY,
-            documentScrollYAfter: afterScroll.viewport.scrollY,
-            scrollTopBefore: beforeScroll.scrollAncestors.map(({ tag, classNames, scrollTop }) => ({ tag, classNames, scrollTop })),
-            scrollTopAfter: afterScroll.scrollAncestors.map(({ tag, classNames, scrollTop }) => ({ tag, classNames, scrollTop })),
-            targetRectBefore: beforeScroll.button.rect,
-            targetRectAfter: afterScroll.button.rect,
-            targetStable: afterScroll.button.stability.stable,
-            stickyElements: afterScroll.stickyElements,
-          };
+          scrollObservation.timerMode = timerMode;
+          scrollObservation.ownerAfter = afterScroll.scrollOwner;
+          scrollObservation.documentScrollYAfter = afterScroll.viewport.scrollY;
+          scrollObservation.scrollTopBefore = beforeScroll.scrollAncestors.map(({ tag, classNames, scrollTop }) => ({ tag, classNames, scrollTop }));
+          scrollObservation.scrollTopAfter = afterScroll.scrollAncestors.map(({ tag, classNames, scrollTop }) => ({ tag, classNames, scrollTop }));
+          scrollObservation.targetRectBefore = beforeScroll.button.rect;
+          scrollObservation.targetRectAfter = afterScroll.button.rect;
+          scrollObservation.targetStable = afterScroll.button.stability.stable;
+          scrollObservation.stickyElements = afterScroll.stickyElements;
           await submitButton.click({ noWaitAfter: true, timeout: serverSubmissionTimeoutMs });
           submitPhase = 'post-response';
           const timedResponse = new Promise((resolve) => {
