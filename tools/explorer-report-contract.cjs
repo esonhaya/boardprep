@@ -18,6 +18,57 @@ const REPORTS = Object.freeze({
 
 const MAX_REPORT_BYTES = 2 * 1024 * 1024;
 const SUPPORTED_BOARD_CODES = new Set(['LET', 'CSE', 'CLE', 'NLE', 'PLE', 'CE', 'CPA', 'ME', 'REE', 'ARCH']);
+const FIXTURE_HANDOFF_DIAGNOSTIC_FILE = 'account-fixture-handoff-diagnostic.json';
+const FIXTURE_HANDOFF_STAGES = new Set(['OPEN', 'WRITE', 'CHMOD']);
+
+function fixtureHandoffDiagnosticPath(evidenceDirectory) {
+  return path.join(path.resolve(evidenceDirectory), FIXTURE_HANDOFF_DIAGNOSTIC_FILE);
+}
+
+function writeFixtureHandoffDiagnostic({ evidenceDirectory, stage, errorCode }) {
+  if (!FIXTURE_HANDOFF_STAGES.has(stage) || !/^[A-Z0-9_]{1,32}$/.test(String(errorCode || ''))) {
+    return { written: false, state: 'DIAGNOSTIC_INPUT_REJECTED' };
+  }
+  const directory = path.resolve(evidenceDirectory);
+  const directoryStat = fs.lstatSync(directory);
+  if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink()
+      || (process.platform !== 'win32' && (directoryStat.mode & 0o077) !== 0)) {
+    return { written: false, state: 'EVIDENCE_DIRECTORY_UNSAFE' };
+  }
+  const diagnostic = {
+    schema_version: 1,
+    diagnostic_code: 'ACCOUNT_FIXTURE_HANDOFF_FAILED',
+    stage,
+    error_code: errorCode,
+  };
+  let descriptor;
+  try {
+    descriptor = fs.openSync(fixtureHandoffDiagnosticPath(directory), 'wx', 0o600);
+    fs.writeFileSync(descriptor, `${JSON.stringify(diagnostic)}\n`, 'utf8');
+    fs.fsyncSync(descriptor);
+    return { written: true, state: 'DIAGNOSTIC_WRITTEN' };
+  } catch (error) {
+    if (error.code === 'EEXIST') return { written: false, state: 'EXISTING_DIAGNOSTIC_PRESERVED' };
+    return { written: false, state: 'DIAGNOSTIC_WRITE_FAILED' };
+  } finally {
+    if (descriptor !== undefined) fs.closeSync(descriptor);
+  }
+}
+
+function readFixtureHandoffDiagnostic(evidenceDirectory) {
+  let stat;
+  try { stat = fs.lstatSync(fixtureHandoffDiagnosticPath(evidenceDirectory)); } catch { return null; }
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024
+      || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) return null;
+  try {
+    const value = JSON.parse(fs.readFileSync(fixtureHandoffDiagnosticPath(evidenceDirectory), 'utf8'));
+    if (value?.schema_version !== 1 || value?.diagnostic_code !== 'ACCOUNT_FIXTURE_HANDOFF_FAILED'
+        || !FIXTURE_HANDOFF_STAGES.has(value.stage) || !/^[A-Z0-9_]{1,32}$/.test(String(value.error_code || ''))) return null;
+    return { stage: value.stage, error_code: value.error_code };
+  } catch {
+    return null;
+  }
+}
 
 function reportPathFor(evidenceDirectory, kind) {
   const definition = REPORTS[kind];
@@ -113,7 +164,7 @@ function readReport({ evidenceDirectory, kind, expectedCommit, expectedMode, exp
   return { ok: true, state: 'PASS', code: 'REPORT_VERIFIED', summary };
 }
 
-function writeMissingReport({ evidenceDirectory, kind, testedCommit, mode, seed, processResult }) {
+function writeMissingReport({ evidenceDirectory, kind, testedCommit, mode, seed, processResult, fixtureDiagnostic = null }) {
   const definition = REPORTS[kind];
   if (!definition) throw new TypeError('Unknown Site Explorer report kind.');
   const directory = path.resolve(evidenceDirectory);
@@ -139,6 +190,11 @@ function writeMissingReport({ evidenceDirectory, kind, testedCommit, mode, seed,
     process_exit_status: Number.isInteger(processResult?.status) ? processResult.status : null,
     process_signal: /^SIG[A-Z0-9]+$/.test(String(processResult?.signal || '')) ? processResult.signal : null,
     spawn_error_code: /^[A-Z0-9_]+$/.test(String(processResult?.error?.code || '')) ? processResult.error.code : null,
+    fixture_handoff: fixtureDiagnostic
+      && FIXTURE_HANDOFF_STAGES.has(fixtureDiagnostic.stage)
+      && /^[A-Z0-9_]{1,32}$/.test(String(fixtureDiagnostic.error_code || ''))
+      ? { stage: fixtureDiagnostic.stage, error_code: fixtureDiagnostic.error_code }
+      : null,
     reason: 'Playwright did not emit its expected scenario report. This fallback is diagnostic only and is never acceptance evidence.',
   };
   let descriptor;
@@ -158,4 +214,11 @@ function writeMissingReport({ evidenceDirectory, kind, testedCommit, mode, seed,
   return { written: true, state: 'FALLBACK_WRITTEN' };
 }
 
-module.exports = { MAX_REPORT_BYTES, readReport, reportPathFor, writeMissingReport };
+module.exports = {
+  MAX_REPORT_BYTES,
+  readFixtureHandoffDiagnostic,
+  readReport,
+  reportPathFor,
+  writeFixtureHandoffDiagnostic,
+  writeMissingReport,
+};

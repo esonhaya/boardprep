@@ -6,7 +6,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { createBrowserStorageFixture } = require('./storage-fixture.cjs');
-const { privateFixturePathFor } = require('./private-fixture-path.cjs');
+const { ensurePrivateEvidenceDirectory, privateFixturePathFor } = require('./private-fixture-path.cjs');
+const { writeFixtureHandoffDiagnostic } = require('../../tools/explorer-report-contract.cjs');
 
 const repositoryRoot = path.resolve(__dirname, '../..');
 const temporaryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'boardprep-browser-'));
@@ -72,7 +73,13 @@ if (privateFixturePath && process.env.BOARDPREP_BROWSER_PRIVATE_FIXTURE_PATH
   process.exit(1);
 }
 if (evidenceDirectory) {
-  fs.mkdirSync(evidenceDirectory, { recursive: true, mode: 0o700 });
+  try {
+    ensurePrivateEvidenceDirectory(evidenceDirectory);
+  } catch (error) {
+    process.stderr.write(`Browser evidence directory failed its privacy check. code=${error?.code === 'EVIDENCE_DIRECTORY_UNSAFE' ? error.code : 'UNAVAILABLE'}\n`);
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
+    process.exit(1);
+  }
 }
 const academicSeed = spawnSync('php', [path.join(applicationRoot, 'tests/browser/seed-academic-review-fixture.php')], {
   cwd: applicationRoot,
@@ -119,10 +126,13 @@ if (privateFixturePath) {
   } catch (error) {
     if (descriptor !== null) fs.closeSync(descriptor);
     if (created) fs.rmSync(privateFixturePath, { force: true });
-    fs.rmSync(temporaryRoot, { recursive: true, force: true });
     const code = typeof error?.code === 'string' && /^[A-Z0-9_]{1,32}$/.test(error.code)
       ? error.code
       : 'UNKNOWN';
+    if (evidenceDirectory) {
+      try { writeFixtureHandoffDiagnostic({ evidenceDirectory, stage: handoffStage, errorCode: code }); } catch {}
+    }
+    fs.rmSync(temporaryRoot, { recursive: true, force: true });
     process.stderr.write(`Unable to create the private browser fixture handoff securely. stage=${handoffStage} code=${code}\n`);
     process.exit(1);
   }

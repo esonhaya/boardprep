@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 const { test, expect } = require('@playwright/test');
+const { classifyFailedRequest, routePath, safeFailureCode } = require('./request-failure-diagnostics.cjs');
 
 const APP = 'http://127.0.0.1:4174';
 const ALLOWED_PATHS = new Set([
@@ -131,6 +132,7 @@ test('bounded stateful BoardPrep journey exploration', async ({ page }, testInfo
     console_errors: [],
     page_errors: [],
     failed_internal_requests: [],
+    navigation_cancelled_requests: [],
     http_errors: [],
     question_metadata_checks: [],
   };
@@ -232,8 +234,56 @@ test('bounded stateful BoardPrep journey exploration', async ({ page }, testInfo
     if (resourceType === 'document' && expectedNegative(responseUrl)) return;
     evidence.http_errors.push({ url: responseUrl, status: response.status(), resource_type: resourceType, route: page.url() });
   });
+  let mainFrameNavigationEpoch = 0;
+  const requestStart = new WeakMap();
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) mainFrameNavigationEpoch += 1;
+  });
+  page.on('request', (request) => {
+    let url;
+    try { url = new URL(request.url()); } catch { return; }
+    if (url.origin !== APP || request.resourceType() === 'document') return;
+    let isMainFrame = false;
+    try { isMainFrame = request.frame() === page.mainFrame(); } catch {}
+    requestStart.set(request, {
+      navigationEpoch: mainFrameNavigationEpoch,
+      routePath: routePath(page.url()),
+      isMainFrame,
+    });
+  });
   page.on('requestfailed', (request) => {
-    if (new URL(request.url()).origin === APP && request.resourceType() !== 'document') evidence.failed_internal_requests.push({ route: page.url(), url: request.url(), error: request.failure()?.errorText || 'failed' });
+    let url;
+    try { url = new URL(request.url()); } catch { return; }
+    if (url.origin !== APP || request.resourceType() === 'document') return;
+    const start = requestStart.get(request) || {
+      navigationEpoch: mainFrameNavigationEpoch,
+      routePath: routePath(page.url()),
+      isMainFrame: false,
+    };
+    const errorText = request.failure()?.errorText || '';
+    const diagnostic = {
+      route: routePath(page.url()),
+      start_route: start.routePath,
+      path: routePath(request.url()),
+      resource_type: request.resourceType(),
+      error: safeFailureCode(errorText),
+      navigation_epoch_changed: mainFrameNavigationEpoch > start.navigationEpoch,
+    };
+    const classification = classifyFailedRequest({
+      errorText,
+      resourceType: request.resourceType(),
+      isMainFrame: start.isMainFrame,
+      navigationChanged: diagnostic.navigation_epoch_changed,
+    });
+    if (classification === 'NAVIGATION_CANCELLATION') {
+      evidence.navigation_cancelled_requests.push(diagnostic);
+      evidence.review_cues.push({
+        code: 'RESOURCE_CANCELLED_DURING_MAIN_FRAME_NAVIGATION',
+        observed: `${diagnostic.resource_type} request to ${diagnostic.path} was cancelled while navigating from ${diagnostic.start_route} to ${diagnostic.route}.`,
+      });
+      return;
+    }
+    evidence.failed_internal_requests.push(diagnostic);
   });
 
   testInfo.setTimeout(Math.ceil((maxDurationMs + 90000) / 1000) * 1000);
@@ -528,7 +578,12 @@ test('bounded stateful BoardPrep journey exploration', async ({ page }, testInfo
 
     for (const item of evidence.console_errors) await addDefect('BROWSER_CONSOLE_ERROR', item.message, { error_route: item.route });
     for (const item of evidence.page_errors) await addDefect('JAVASCRIPT_EXCEPTION', item.message, { error_route: item.route });
-    for (const item of evidence.failed_internal_requests) await addDefect('FAILED_INTERNAL_REQUEST', item.error, { failed_url: item.url });
+    for (const item of evidence.failed_internal_requests) {
+      await addDefect('FAILED_INTERNAL_REQUEST', `${item.error} for ${item.resource_type} ${item.path}.`, {
+        failed_route: item.route,
+        request_start_route: item.start_route,
+      });
+    }
     const httpErrorKeys = new Set();
     for (const item of evidence.http_errors) {
       const key = `${item.status}|${item.url}`;

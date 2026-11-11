@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { privateFixturePathFor } = require('../tests/browser/private-fixture-path.cjs');
+const { ensurePrivateEvidenceDirectory, privateFixturePathFor } = require('../tests/browser/private-fixture-path.cjs');
 const { classifySkippedTests } = require('../tests/browser/expected-project-skips.cjs');
 
 const repositoryRoot = path.resolve(__dirname, '..');
@@ -44,7 +44,12 @@ const evidenceDirectory = configuredEvidenceDirectory
   ? path.resolve(configuredEvidenceDirectory)
   : fs.mkdtempSync(path.join(os.tmpdir(), 'boardprep-browser-evidence-'));
 const removeEvidenceDirectory = !configuredEvidenceDirectory;
-fs.mkdirSync(evidenceDirectory, { recursive: true });
+try {
+  ensurePrivateEvidenceDirectory(evidenceDirectory);
+} catch (error) {
+  console.error(`BROWSER_EVIDENCE_DIRECTORY=${error?.code === 'EVIDENCE_DIRECTORY_UNSAFE' ? error.code : 'UNAVAILABLE'}`);
+  process.exit(1);
+}
 const result = spawnSync(process.execPath, [
   cli,
   'test',

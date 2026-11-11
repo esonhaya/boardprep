@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { privateFixturePathFor } = require('./private-fixture-path.cjs');
+const { ensurePrivateEvidenceDirectory, privateFixturePathFor } = require('./private-fixture-path.cjs');
 
 test('private browser handoff is a per-run sidecar outside the uploadable evidence tree', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boardprep-private-handoff-contract-'));
@@ -24,5 +24,29 @@ test('private browser handoff is a per-run sidecar outside the uploadable eviden
     assert.deepEqual(fs.readdirSync(evidenceA), [], 'the artifact directory must not contain private fixture metadata');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('evidence directory creation is private and refuses permissive or symlinked existing paths', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boardprep-private-evidence-directory-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const created = ensurePrivateEvidenceDirectory(path.join(root, 'new', 'evidence'));
+  assert.equal(fs.lstatSync(created).isDirectory(), true);
+  if (process.platform !== 'win32') {
+    assert.equal(fs.lstatSync(created).mode & 0o077, 0);
+
+    const permissive = path.join(root, 'permissive');
+    fs.mkdirSync(permissive, { mode: 0o755 });
+    fs.chmodSync(permissive, 0o755);
+    assert.throws(() => ensurePrivateEvidenceDirectory(permissive), { code: 'EVIDENCE_DIRECTORY_UNSAFE' });
+    assert.equal(fs.lstatSync(permissive).mode & 0o077, 0o055,
+      'a caller-owned directory is rejected without silently changing its permissions');
+
+    const target = path.join(root, 'target');
+    fs.mkdirSync(target, { mode: 0o700 });
+    const link = path.join(root, 'link');
+    fs.symlinkSync(target, link);
+    assert.throws(() => ensurePrivateEvidenceDirectory(link), { code: 'EVIDENCE_DIRECTORY_UNSAFE' });
   }
 });

@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { readReport, reportPathFor, writeMissingReport } = require('./explorer-report-contract.cjs');
+const { ensurePrivateEvidenceDirectory } = require('../tests/browser/private-fixture-path.cjs');
 
 if (process.platform === 'android') {
   console.error('SITE_EXPLORER=UNAVAILABLE_LOCAL_CHROMIUM');
@@ -36,7 +37,12 @@ try {
 
 const evidenceDirectory = path.resolve(process.env.BOARDPREP_EXPLORER_EVIDENCE_DIR
   || fs.mkdtempSync(path.join(os.tmpdir(), 'boardprep-site-explorer-')));
-fs.mkdirSync(evidenceDirectory, { recursive: true });
+try {
+  ensurePrivateEvidenceDirectory(evidenceDirectory);
+} catch (error) {
+  console.error(`SITE_EXPLORER_EVIDENCE_DIRECTORY=${error?.code === 'EVIDENCE_DIRECTORY_UNSAFE' ? error.code : 'UNAVAILABLE'}`);
+  process.exit(1);
+}
 const env = {
   ...process.env,
   BOARDPREP_RUN_EXPLORER: '1',

@@ -42,6 +42,8 @@ test('Linux browser workflow pins runtime and executes fixture, preflight, suite
     'BrowserAcademicReviewFixtureSeedTest.php',
   ]) assert.ok(workflow.includes(regression), `workflow omitted focused regression ${regression}`);
   assert.match(workflow, /playwright install --with-deps chromium/);
+  assert.match(workflow, /mkdir -p "\$evidence_dir"[\s\S]*?chmod 700 "\$evidence_dir"/,
+    'browser artifacts must be placed in an owner-only evidence directory');
   assert.match(workflow, /browser-preflight\.cjs/);
   assert.match(workflow, /npm run test:browser/);
   assert.match(workflow, /write-browser-ci-manifest\.cjs/);
@@ -80,8 +82,18 @@ test('Site Explorer reports are exact-commit, coverage-complete, and exclude raw
   const runner = fs.readFileSync(path.join(root, 'tools/run-site-explorer.cjs'), 'utf8');
   const accountRunner = fs.readFileSync(path.join(root, 'tools/run-account-explorer.cjs'), 'utf8');
   const explorer = fs.readFileSync(path.join(root, 'tests/browser/explorer/site-explorer.spec.cjs'), 'utf8');
+  const requestDiagnostics = fs.readFileSync(path.join(root, 'tests/browser/explorer/request-failure-diagnostics.cjs'), 'utf8');
   const accountSpec = fs.readFileSync(path.join(root, 'tests/browser/accounts/account-auth.spec.cjs'), 'utf8');
   const reportContract = fs.readFileSync(path.join(root, 'tools/explorer-report-contract.cjs'), 'utf8');
+
+  assert.match(workflow, /mkdir -p "\$BOARDPREP_EXPLORER_EVIDENCE_DIR"[\s\S]*?chmod 700 "\$BOARDPREP_EXPLORER_EVIDENCE_DIR"/,
+    'Site Explorer evidence must remain inaccessible to other local runner users');
+  assert.match(runner, /ensurePrivateEvidenceDirectory/);
+  assert.match(accountRunner, /ensurePrivateEvidenceDirectory/);
+  assert.match(accountRunner, /readFixtureHandoffDiagnostic/);
+  assert.match(reportContract, /writeFixtureHandoffDiagnostic/);
+  assert.match(fs.readFileSync(path.join(root, 'tests/browser/server.cjs'), 'utf8'), /writeFixtureHandoffDiagnostic/,
+    'private fixture startup failures should carry a path-free stage and error code into the incomplete report');
 
   assert.match(workflow, /!\$\{\{ runner\.temp \}\}\/boardprep-site-explorer\/[\s\S]*?\/test-results\/\*\*/,
     'raw Playwright test results and traces must not be uploaded as sanitized explorer evidence');
@@ -106,6 +118,12 @@ test('Site Explorer reports are exact-commit, coverage-complete, and exclude raw
   assert.match(explorer, /boardCoverageIncomplete/);
   assert.match(explorer, /pageLimitExceeded \|\| actionLimitExceeded \|\| boardCoverageIncomplete/,
     'a bounded partial exploration must not be reported as a pass');
+  assert.match(explorer, /navigation_cancelled_requests/);
+  assert.match(explorer, /classifyFailedRequest/);
+  assert.match(requestDiagnostics, /errorText === 'net::ERR_ABORTED'/,
+    'only a main-frame asset abort that overlaps a document navigation may be classified as an expected cancellation');
+  assert.match(requestDiagnostics, /safePathname/,
+    'failed request diagnostics must omit query values');
 });
 
 test('browser evidence contracts cover isolated data, desktop/mobile access paths, and retained diagnostics', () => {

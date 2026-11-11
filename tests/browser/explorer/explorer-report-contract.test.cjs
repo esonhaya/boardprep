@@ -5,7 +5,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { readReport, reportPathFor, writeMissingReport } = require('../../../tools/explorer-report-contract.cjs');
+const {
+  readFixtureHandoffDiagnostic,
+  readReport,
+  reportPathFor,
+  writeFixtureHandoffDiagnostic,
+  writeMissingReport,
+} = require('../../../tools/explorer-report-contract.cjs');
 
 const COMMIT = 'a'.repeat(40);
 
@@ -26,6 +32,7 @@ test('missing explorer report produces a private diagnostic that cannot count as
     mode: 'full',
     seed: '691',
     processResult: { status: 1, signal: null },
+    fixtureDiagnostic: { stage: 'OPEN', error_code: 'EEXIST' },
   });
   assert.deepEqual(written, { written: true, state: 'FALLBACK_WRITTEN' });
 
@@ -37,6 +44,7 @@ test('missing explorer report produces a private diagnostic that cannot count as
   assert.equal(report.diagnostic_code, 'PLAYWRIGHT_REPORT_NOT_EMITTED');
   assert.equal(report.tested_commit, COMMIT);
   assert.equal(report.process_exit_status, 1);
+  assert.deepEqual(report.fixture_handoff, { stage: 'OPEN', error_code: 'EEXIST' });
   assert.match(report.reason, /diagnostic only/);
   assert.doesNotMatch(JSON.stringify(report), /password|cookie|token|fixture path/i);
 
@@ -49,6 +57,21 @@ test('missing explorer report produces a private diagnostic that cannot count as
   });
   assert.equal(validation.ok, false);
   assert.equal(validation.state, 'INCOMPLETE');
+});
+
+test('private account fixture diagnostics retain only allowlisted stage and error codes', (t) => {
+  const evidenceDirectory = makeEvidenceDirectory(t);
+  assert.deepEqual(writeFixtureHandoffDiagnostic({
+    evidenceDirectory, stage: 'CHMOD', errorCode: 'EACCES',
+  }), { written: true, state: 'DIAGNOSTIC_WRITTEN' });
+  assert.deepEqual(readFixtureHandoffDiagnostic(evidenceDirectory), { stage: 'CHMOD', error_code: 'EACCES' });
+  const target = path.join(evidenceDirectory, 'account-fixture-handoff-diagnostic.json');
+  assert.equal(fs.lstatSync(target).mode & 0o077, 0);
+  assert.equal(writeFixtureHandoffDiagnostic({
+    evidenceDirectory, stage: '/tmp/private', errorCode: 'EACCES',
+  }).state, 'DIAGNOSTIC_INPUT_REJECTED');
+  assert.deepEqual(readFixtureHandoffDiagnostic(evidenceDirectory), { stage: 'CHMOD', error_code: 'EACCES' },
+    'an invalid later diagnostic must not overwrite first-failure evidence');
 });
 
 test('missing-report fallback never overwrites a partial or pre-existing report', (t) => {

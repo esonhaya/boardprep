@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { privateFixturePathFor } = require('../tests/browser/private-fixture-path.cjs');
-const { readReport, reportPathFor, writeMissingReport } = require('./explorer-report-contract.cjs');
+const { ensurePrivateEvidenceDirectory, privateFixturePathFor } = require('../tests/browser/private-fixture-path.cjs');
+const { readFixtureHandoffDiagnostic, readReport, reportPathFor, writeMissingReport } = require('./explorer-report-contract.cjs');
 
 if (process.platform === 'android') {
   console.error('AUTH_EXPLORER=UNAVAILABLE_LOCAL_CHROMIUM');
@@ -37,7 +37,12 @@ try {
 
 const evidenceDirectory = path.resolve(process.env.BOARDPREP_EXPLORER_EVIDENCE_DIR
   || fs.mkdtempSync(path.join(os.tmpdir(), 'boardprep-account-explorer-')));
-fs.mkdirSync(evidenceDirectory, { recursive: true });
+try {
+  ensurePrivateEvidenceDirectory(evidenceDirectory);
+} catch (error) {
+  console.error(`AUTH_EXPLORER_EVIDENCE_DIRECTORY=${error?.code === 'EVIDENCE_DIRECTORY_UNSAFE' ? error.code : 'UNAVAILABLE'}`);
+  process.exit(1);
+}
 const env = {
   ...process.env,
   BOARDPREP_RUN_EXPLORER: '1',
@@ -75,6 +80,7 @@ if (!fs.existsSync(reportPath)) {
       mode,
       seed,
       processResult: result,
+      fixtureDiagnostic: readFixtureHandoffDiagnostic(evidenceDirectory),
     });
     console.error('AUTH_EXPLORER_REPORT_DIAGNOSTIC=' + fallback.state);
   } catch {

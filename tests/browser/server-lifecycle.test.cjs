@@ -204,7 +204,16 @@ test('private browser fixture handoff fails closed when a prior path already exi
     assert.doesNotMatch(errors, /password|token|cookie|csrf|[A-Za-z]:\\\\|\/home\//i,
       'handoff diagnostics must not include secrets or private filesystem paths');
     assert.deepEqual(fs.readdirSync(fixtureParent).sort(), ['evidence', 'evidence.private.json'], 'fixture setup failure must remove its private temporary tree while preserving the caller-owned evidence directory');
-    assert.deepEqual(fs.readdirSync(evidenceDirectory), [], 'failed startup must not put private handoff data in the evidence directory');
+    assert.deepEqual(fs.readdirSync(evidenceDirectory), ['account-fixture-handoff-diagnostic.json'],
+      'failed startup may write only its allowlisted, path-free diagnostic into private evidence');
+    const diagnostic = JSON.parse(fs.readFileSync(path.join(evidenceDirectory, 'account-fixture-handoff-diagnostic.json'), 'utf8'));
+    assert.deepEqual(diagnostic, {
+      schema_version: 1,
+      diagnostic_code: 'ACCOUNT_FIXTURE_HANDOFF_FAILED',
+      stage: 'OPEN',
+      error_code: 'EEXIST',
+    });
+    assert.doesNotMatch(JSON.stringify(diagnostic), /password|token|cookie|csrf|private-fixture|\/home\//i);
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM');
