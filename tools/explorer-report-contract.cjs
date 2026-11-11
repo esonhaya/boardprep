@@ -133,6 +133,25 @@ function readReport({ evidenceDirectory, kind, expectedCommit, expectedMode, exp
   };
 
   if (kind === 'site') {
+    const diagnosticCollections = [
+      'console_errors',
+      'page_errors',
+      'failed_internal_requests',
+      'http_errors',
+      'navigation_cancelled_requests',
+      'review_cues',
+    ];
+    if (diagnosticCollections.some((key) => !Array.isArray(report[key]))) {
+      return { ok: false, state: 'INCOMPLETE', code: 'BROWSER_DIAGNOSTIC_COLLECTIONS_MISSING', summary };
+    }
+    if (['console_errors', 'page_errors', 'failed_internal_requests', 'http_errors']
+      .some((key) => report[key].length > 0)) {
+      return { ok: false, state: 'FAIL', code: 'BROWSER_ERRORS_RECORDED', summary };
+    }
+    if (report.navigation_cancelled_requests.length > 0
+        && !report.review_cues.some((cue) => cue?.code === 'RESOURCE_CANCELLED_DURING_MAIN_FRAME_NAVIGATION')) {
+      return { ok: false, state: 'INCOMPLETE', code: 'NAVIGATION_CANCELLATION_CUE_MISSING', summary };
+    }
     const expectedBoards = expectedMode === 'smoke' ? 2 : 10;
     if (!Array.isArray(report.routes_visited) || report.routes_visited.length === 0
         || !Array.isArray(report.boards_covered)

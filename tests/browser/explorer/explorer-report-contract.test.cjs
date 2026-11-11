@@ -105,6 +105,12 @@ test('site explorer accepts only exact-commit complete board coverage', (t) => {
     routes_visited: ['/'],
     boards_covered: ['LET', 'CSE', 'CLE', 'NLE', 'PLE', 'CE', 'CPA', 'ME', 'REE', 'ARCH'],
     confirmed_defects: [],
+    console_errors: [],
+    page_errors: [],
+    failed_internal_requests: [],
+    http_errors: [],
+    navigation_cancelled_requests: [],
+    review_cues: [],
   };
   fs.writeFileSync(target, JSON.stringify(report), { mode: 0o600 });
   assert.equal(readReport({
@@ -130,6 +136,36 @@ test('site explorer accepts only exact-commit complete board coverage', (t) => {
   assert.equal(readReport({
     evidenceDirectory, kind: 'site', expectedCommit: COMMIT, expectedMode: 'full', expectedSeed: 691,
   }).code, 'REQUIRED_BOARD_COVERAGE_MISSING');
+
+  report.routes_visited = ['/'];
+  report.boards_covered.push('ARCH');
+  report.failed_internal_requests = [{ path: '/assets/app.js', error: 'net::ERR_CONNECTION_RESET' }];
+  fs.writeFileSync(target, JSON.stringify(report), { mode: 0o600 });
+  assert.equal(readReport({
+    evidenceDirectory, kind: 'site', expectedCommit: COMMIT, expectedMode: 'full', expectedSeed: 691,
+  }).code, 'BROWSER_ERRORS_RECORDED', 'raw request failures must prevent a contradictory PASS report');
+
+  report.failed_internal_requests = [];
+  report.navigation_cancelled_requests = [{ path: '/assets/app.js' }];
+  report.review_cues = [{ code: 'RESOURCE_CANCELLED_DURING_MAIN_FRAME_NAVIGATION' }];
+  report.status = 'PASS_WITH_REVIEW_CUES';
+  fs.writeFileSync(target, JSON.stringify(report), { mode: 0o600 });
+  assert.equal(readReport({
+    evidenceDirectory, kind: 'site', expectedCommit: COMMIT, expectedMode: 'full', expectedSeed: 691,
+  }).ok, true, 'a classified navigation cancellation remains visible without becoming a failed network request');
+
+  report.review_cues = [];
+  fs.writeFileSync(target, JSON.stringify(report), { mode: 0o600 });
+  assert.equal(readReport({
+    evidenceDirectory, kind: 'site', expectedCommit: COMMIT, expectedMode: 'full', expectedSeed: 691,
+  }).code, 'NAVIGATION_CANCELLATION_CUE_MISSING');
+
+  delete report.page_errors;
+  report.review_cues = [{ code: 'RESOURCE_CANCELLED_DURING_MAIN_FRAME_NAVIGATION' }];
+  fs.writeFileSync(target, JSON.stringify(report), { mode: 0o600 });
+  assert.equal(readReport({
+    evidenceDirectory, kind: 'site', expectedCommit: COMMIT, expectedMode: 'full', expectedSeed: 691,
+  }).code, 'BROWSER_DIAGNOSTIC_COLLECTIONS_MISSING');
 
   report.boards_covered.pop();
   report.boards_covered.push('ARCH');
