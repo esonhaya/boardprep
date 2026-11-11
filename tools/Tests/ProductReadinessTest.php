@@ -88,6 +88,25 @@ if ($browserExecutionVerified) {
 }
 $humanGuide = (string) file_get_contents($root . '/docs/HUMAN_TESTER_READINESS.md');
 $assert(str_contains($humanGuide, 'MVP-06 uses five') && !str_contains($humanGuide, 'Start a three-question exam'), 'Human acceptance instructions request a quiz count the learner UI does not offer.');
+$assert(str_contains($humanGuide, '## Recording a human run')
+    && str_contains($humanGuide, 'CASE_MVP_01_EVIDENCE_REF')
+    && str_contains($humanGuide, 'MVP-12')
+    && str_contains($humanGuide, 'Do not record the selected answer')
+    && str_contains($humanGuide, 'Do not commit private artifacts'),
+    'Human acceptance guidance lacks reproducible, case-specific, privacy-safe evidence instructions.');
+$hostedRunbook = (string) file_get_contents($root . '/docs/HOSTED_RUNTIME_VERIFICATION_RUNBOOK.md');
+$assert(str_contains($hostedRunbook, 'OVERALL_HOSTED_STATUS=NOT_VERIFIED')
+    && str_contains($hostedRunbook, 'Do not use `--insecure`')
+    && str_contains($hostedRunbook, 'Never copy or screenshot a cookie value')
+    && str_contains($hostedRunbook, 'PRODUCTION_CONFIGURATION_CHANGED=NO'),
+    'Hosted verification runbook must preserve fail-closed status and credential-safe checks.');
+$privacyWorksheet = (string) file_get_contents($root . '/docs/PRIVACY_OWNER_DECISION_WORKSHEET.md');
+$assert(str_contains($privacyWorksheet, '| Operator identity |')
+    && str_contains($privacyWorksheet, '| Application retention |')
+    && str_contains($privacyWorksheet, '| Backup lifecycle |')
+    && str_contains($privacyWorksheet, '| PENDING |')
+    && str_contains($privacyWorksheet, 'Do not change `config/product-readiness.json` from a pending state'),
+    'Privacy owner worksheet must enumerate decisions without supplying or promoting unapproved values.');
 $assert(($report['critical_capability_checks']['owner_approved_privacy_terms_configured'] ?? true) === false, 'Missing owner privacy approval did not fail closed.');
 $assert(($report['human_acceptance_matrix']['inventory_complete'] ?? false) === true, 'The canonical twelve-case human matrix was not inventoried.');
 $assert(count((array) ($report['human_acceptance_matrix']['not_passed'] ?? [])) === 12, 'Human acceptance was inferred from automation.');

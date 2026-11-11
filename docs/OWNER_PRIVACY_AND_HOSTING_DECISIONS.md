@@ -1,5 +1,13 @@
 # Owner privacy and hosting decisions
 
+Use the companion
+[`PRIVACY_OWNER_DECISION_WORKSHEET.md`](PRIVACY_OWNER_DECISION_WORKSHEET.md)
+to record decisions privately without placing personal details or unapproved
+policy text in this repository. The
+[`HOSTED_RUNTIME_VERIFICATION_RUNBOOK.md`](HOSTED_RUNTIME_VERIFICATION_RUNBOOK.md)
+describes the separate operator checks; neither document changes the current
+pending owner/provider statuses.
+
 Complete and approve this sheet before a public launch. Blank fields are
 unresolved; this document does not itself constitute legal approval. Do not
 publish example values or promises that have not been verified with the actual

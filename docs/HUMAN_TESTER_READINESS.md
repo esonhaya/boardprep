@@ -7,6 +7,8 @@ until a tester records what they observed.
 
 Before public launch, the operator must also complete and approve
 [`OWNER_PRIVACY_AND_HOSTING_DECISIONS.md`](OWNER_PRIVACY_AND_HOSTING_DECISIONS.md).
+The live-host verification procedure is in
+[`HOSTED_RUNTIME_VERIFICATION_RUNBOOK.md`](HOSTED_RUNTIME_VERIFICATION_RUNBOOK.md).
 
 ## Outcome vocabulary
 
@@ -143,6 +145,76 @@ bounded assertions; they do not substitute for the listed human judgment.
 | MVP-10 | Fresh isolated session; no content edits | Request the no-match LET topic, open invalid quiz action, and inspect empty flashcard review | Empty flashcard state, invalid-action alert, 404 recovery, and short-pool safeguards | `AUTOMATED_STATUS=AUTOMATED_PASS` | Clear recovery is offered; no blank, stale, or fabricated quiz appears | Blank/error detail, wrong-board content, or no way back to valid choices | `HUMAN_STATUS=NOT_RUN` |
 | MVP-11 | Android phone; portrait | Open Exams, Study, Practice, Flashcards, a completed Result, History, Progress, and Privacy; tap menu, answer choices, buttons, and deletion confirmation | Five mobile/tablet viewport targets plus desktop, page overflow, clipped controls, primary target sizing, and privacy controls | `AUTOMATED_STATUS=BLOCKED` | No clipped primary control or unexpected horizontal page scroll; touch actions are controllable | Clipping, overlap, accidental submit, or unusable touch target | `HUMAN_STATUS=NOT_RUN` |
 | MVP-12 | Keyboard available; learner page | Use keyboard through navigation, quiz settings/choices, answer submission, flashcards, and privacy confirmation; inspect focus, labels, headings, and errors | Chromium focus visibility, browser DOM roles/names, form labels, and status/error semantics | `AUTOMATED_STATUS=BLOCKED` | Focus order and announcements are understandable; controls work with the available input method | Keyboard trap, invisible focus, unlabeled control, or silent validation failure | `HUMAN_STATUS=NOT_RUN` |
+
+## Recording a human run
+
+Record one row for each case actually attempted. A tester must not infer a pass
+from a Playwright result or from another case. Keep the twelve `HUMAN_STATUS`
+values in the readiness register at `NOT_RUN` until an owner or designated
+tester records the observations and evidence references there.
+
+Before testing, record the exact application commit SHA, UTC start time, device
+model, operating-system version, browser name/version, actual viewport size,
+and whether the fixture is a fresh anonymous session or a disposable
+nonproduction account. Do not record a real learner identity. An alias is
+optional; leave it blank when not needed.
+
+For each attempted case, capture only:
+
+- Case ID and outcome (`HUMAN_PASS`, `HUMAN_FAIL`, `BLOCKED`, or `NOT_RUN`).
+- The starting route or route family, actions completed, and the observed
+  expected result or concise failure description.
+- Actual viewport and input method when these differ from the run header.
+- A sanitized evidence reference and capture time. Prefer a short observation
+  over a screenshot. If an image is needed, use the disposable fixture and crop
+  or redact question/answer content, names, scores, credentials, cookies,
+  tokens, and learner records before storing or sharing it.
+- For a failure, the smallest reproducible action sequence and whether it
+  blocks the learner, loses state, exposes data, or only affects presentation.
+
+The minimum case-specific evidence is:
+
+| Case | Record this observation (without question text or learner data) |
+|---|---|
+| MVP-01 | Board and subject discovery path; whether Configure practice was reachable. |
+| MVP-02 | Selected mode and offered count; whether a question, choices, and progress appeared. |
+| MVP-03 | Whether selection was visible, feedback appeared, and Next Question advanced once. Do not record the selected answer. |
+| MVP-04 | Whether the result denominator and submitted attempt agreed; record only pass/fail and the sanitized result reference, not the score. |
+| MVP-05 | Whether the same synthetic attempt remained available in history, progress, study, and privacy routes; do not export the underlying record. |
+| MVP-06 | Timer mode, refresh behavior, review/skip clarity, and whether exactly one result appeared after submission. |
+| MVP-07 | Whether a second synthetic attempt was distinct and the earlier result remained unchanged. |
+| MVP-08 | Refresh and Back/Forward outcomes; whether answers recovered or the page gave a safe return instruction. |
+| MVP-09 | Whether the stale action was rejected and which safe recovery action was offered. |
+| MVP-10 | Which empty/invalid state was opened and whether it offered a route back to valid choices. |
+| MVP-11 | Physical device, actual viewport, page/control category, clipping or overflow observed, and whether primary controls were usable by touch. |
+| MVP-12 | Keyboard sequence, focused control categories, focus visibility/order, validation/status feedback, and screen-reader name/version if actually used. |
+
+Use this private run record; omit fields that are unknown rather than guessing:
+
+```text
+RUN_ID=
+APPLICATION_COMMIT_SHA=
+START_UTC=
+END_UTC=
+TESTER_ALIAS_OPTIONAL=
+DEVICE_MODEL=
+OS_VERSION=
+BROWSER_AND_VERSION=
+ACTUAL_VIEWPORT=
+FIXTURE_TYPE=FRESH_ANONYMOUS|DISPOSABLE_NONPRODUCTION_ACCOUNT
+CASE_MVP_01=NOT_RUN|HUMAN_PASS|HUMAN_FAIL|BLOCKED
+CASE_MVP_01_EVIDENCE_REF=
+... repeat CASE_MVP_02 through CASE_MVP_12 only for cases actually attempted ...
+SCREEN_READER_AND_VERSION=NOT_USED|<observed name and version>
+UNREDACTED_PRIVATE_ARTIFACTS_STORED_OUTSIDE_REPOSITORY=YES|NO
+```
+
+Store raw screenshots or exports only in an owner-controlled private location.
+Do not commit private artifacts or upload them to a public repository. The
+report may reference a redacted artifact by path/hash, but it must not embed
+the artifact or sensitive learner data. If an evidence item cannot be gathered
+without exposing private content, record the limitation and leave the case
+unverified.
 
 For Batch 698, MVP-01 through MVP-10 have bounded local HTTP and lifecycle
 automation on the source checkpoint recorded below. MVP-11 and MVP-12 remain
