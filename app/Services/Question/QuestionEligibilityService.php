@@ -816,7 +816,7 @@ final class QuestionEligibilityService
             : null;
     }
 
-    /** Resolve a legacy umbrella subject to a blueprint section when taxonomy provides it. */
+    /** Resolve a legacy umbrella subject to its configured learner-facing subject ID. */
     private static function resolvedSubject(array $question, string $exam, string $subject): string
     {
         $taxonomy = is_array($question['taxonomy'] ?? null) ? $question['taxonomy'] : [];
@@ -825,7 +825,11 @@ final class QuestionEligibilityService
         foreach (App::storage()->all('blueprints') as $blueprint) {
             if (($blueprint['board_id'] ?? $blueprint['board'] ?? '') !== $exam) continue;
             foreach (($blueprint['sections'] ?? []) as $section) {
-                if (($section['id'] ?? '') === $domain || ($section['domain_id'] ?? '') === $domain) return (string) $section['id'];
+                if (($section['id'] ?? '') !== $domain && ($section['domain_id'] ?? '') !== $domain) continue;
+                $configuredSubject = trim((string) ($section['subject_id'] ?? ''));
+                return $configuredSubject !== ''
+                    ? $configuredSubject
+                    : (string) ($section['id'] ?? '');
             }
         }
         return $subject;
