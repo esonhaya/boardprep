@@ -26,7 +26,16 @@ operator and provider.
 | Backup frequency, location, access, and retention | `VERIFY PROVIDER; application deletion does not erase backups` |
 | Provider log/backup deletion commitments | `VERIFY PROVIDER; no application deletion guarantee` |
 | Hosting provider, account region, and data location | `VERIFY LIVE HOST` |
+| Canonical production domain/HTTPS origin | `OWNER TO SELECT; VERIFY LIVE HOST` |
+| Production runtime version/extensions and operator | `VERIFY LIVE HOST; PHP 8.1+, json/session/PDO/mbstring` |
+| Storage driver and durable private paths | `OWNER/OPERATOR TO SELECT AFTER PROVIDER REVIEW; JSON default or supported SQLite` |
 | HTTPS certificate, redirect, renewal, and proxy behavior | `VERIFY LIVE HOST; require HTTPS for public use` |
+| Backup destination, access, encryption, and key custodian | `OWNER TO APPROVE; no app-wide encryption/key custody is configured` |
+| Backup schedule, retention, and deletion limits | `OWNER TO DECIDE / VERIFY PROVIDER; no schedule is configured` |
+| Proposed RPO/RTO | `OWNER TO REVIEW; proposal only in RELEASE_RUNBOOK_V1.md; not a guarantee` |
+| Qualified ARCH/REE academic reviewers and decision record | `OWNER TO NAME; 20 cues remain pending` |
+| Human MVP-01–12 acceptance tester and device | `OWNER TO NAME; Android and screen-reader checks remain pending` |
+| Final release authority and dated GO/NO-GO | `OWNER TO NAME; NOT APPROVED` |
 | Learner deletion limitation wording | `OWNER TO REVIEW against logs, backups, and provider copies` |
 | Account recovery and code expiry policy | `OWNER TO DECIDE; code-only recovery, preview codes do not automatically expire` |
 | Final privacy/terms approval | `NOT APPROVED` |
@@ -150,25 +159,40 @@ it.
 | Operator identity and legal entity | Owner supplies the operating person/entity and public learner contact route. | `OWNER TO COMPLETE` | `AWAITING_OWNER_APPROVAL` |
 | Approved privacy terms | Owner/legal reviewer approves the exact deployed notice and its limits. | `OWNER TO COMPLETE` | `AWAITING_OWNER_APPROVAL` |
 | Retention and deletion | Document attempt/session expiry, application deletion, log retention, backup expiration, and deletion exclusions; test the live deletion flow. | `OWNER TO DECIDE / VERIFY PROVIDER` | `AWAITING_OWNER_APPROVAL` |
-| PHP runtime/extensions | Provider panel or `php -v`/`php -m` evidence for supported PHP (8.1+) and `json`, `session`; verify `pdo_mysql` only if MySQL is selected. | `VERIFY LIVE HOST` | `NOT_VERIFIED` |
+| PHP runtime/extensions | Provider panel or `php -v`/`php -m` evidence for PHP 8.1+ and `json`, `session`, `PDO`, `mbstring`; verify `pdo_sqlite` only if SQLite is selected. MySQL is not supported by this release profile. | `VERIFY LIVE HOST` | `NOT_VERIFIED` |
+| Canonical domain and origin | Owner selects the production domain; verify DNS, HTTPS redirect, certificate, and canonical browser origin. The application has no `APP_ORIGIN` setting. | `OWNER TO SELECT / VERIFY LIVE HOST` | `NOT_VERIFIED` |
+| Production storage driver | Owner/operator selects JSON (single-host default) or supported SQLite after reviewing provider durability, concurrency, and restore behavior. | `OWNER/OPERATOR TO DECIDE` | `NOT_VERIFIED` |
 | HTTPS and secure cookies | Verify redirect to HTTPS, valid/renewing certificate, proxy HTTPS detection, and a live session cookie with `Secure`, `HttpOnly`, and `SameSite=Lax`. | `VERIFY LIVE HOST` | `NOT_VERIFIED` |
 | Session isolation | Verify separate browser sessions cannot read each other's attempt, progress, export, deletion, or recovery state; inspect the private PHP session path and locking behavior. | `VERIFY LIVE HOST` | `NOT_VERIFIED` |
 | Filesystem permissions | Confirm web worker can write only required storage/session/log locations; storage, `.env`, backups, and repository internals are outside the document root and not served directly. Record owner/group and modes. | `VERIFY LIVE HOST` | `NOT_VERIFIED` |
-| Storage driver and durability | Record JSON or MySQL configuration, path/database permissions, backup/restore test, concurrency assumptions, and disk monitoring. | `VERIFY LIVE HOST` | `NOT_VERIFIED` |
+| Storage driver and durability | Record JSON or SQLite configuration, private path/permissions, migration and restore test, concurrency assumptions, and disk monitoring. | `VERIFY LIVE HOST` | `NOT_VERIFIED` |
+| Encrypted application-wide backup | Identify the external encryption mechanism, private destination, allowed operators, key custodian, restore procedure, and deletion/retention limits. Individual-account Sodium backup does not cover the application. | `OWNER TO APPROVE / VERIFY PROVIDER` | `NOT_VERIFIED` |
+| Human acceptance | Name the tester for MVP-01–12; record candidate SHA and actual Android device. Record TalkBack/screen reader only if used. | `OWNER TO NAME TESTER` | `NOT_RUN` |
+| Academic acceptance | Name qualified ARCH and REE reviewers; disposition each cue in the existing review packet without editing canonical records. | `OWNER TO NAME REVIEWERS` | `PENDING_REVIEW` |
+| Final release authority | Identify the person authorized to issue dated technical/public-release GO or NO-GO after evidence review. | `OWNER TO NAME` | `NOT_APPROVED` |
 | Logs and third parties | Identify access/error log fields, analytics/CDN/processor involvement, regions, and retention. Add only approved disclosures to privacy terms. | `VERIFY PROVIDER; OWNER APPROVAL REQUIRED` | `NOT_VERIFIED` |
 | Public contact and deletion request handling | Name the monitored contact, request verification process, response time the owner can meet, and deletion scope including backups/logs. | `OWNER TO COMPLETE` | `AWAITING_OWNER_APPROVAL` |
 
 ```text
 DOMAIN=
 HOSTING_PROVIDER_AND_REGION=
+CANONICAL_HTTPS_ORIGIN=
 DEPLOYED_COMMIT=
 PHP_VERSION_AND_EXTENSIONS_EVIDENCE=
+STORAGE_DRIVER_AND_PRIVATE_PATHS=
 HTTPS_AND_COOKIE_EVIDENCE=
 SESSION_ISOLATION_EVIDENCE=
 FILESYSTEM_PERMISSION_EVIDENCE=
+APPLICATION_BACKUP_ENCRYPTION_AND_KEY_CUSTODIAN=
+BACKUP_DESTINATION_AND_RETENTION_APPROVAL=
+PROPOSED_RPO_RTO_APPROVAL=
 RETENTION_AND_DELETION_APPROVAL=
 OPERATOR_CONTACT_APPROVAL=
 PRIVACY_TERMS_APPROVAL=
+ARCH_REVIEWER_AND_DISPOSITION_REFERENCE=
+REE_REVIEWER_AND_DISPOSITION_REFERENCE=
+MVP_ACCEPTANCE_TESTER_AND_DEVICE=
+FINAL_RELEASE_AUTHORITY_AND_DECISION_DATE=
 VERIFIER_AND_DATE=
 OVERALL_STATUS=NOT_VERIFIED
 ```

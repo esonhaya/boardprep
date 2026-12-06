@@ -124,6 +124,7 @@ try {
         'tools/backup.php',
         'tools/restore.php',
         'config/deployment-profile.json',
+        'docs/PRODUCTION_CONFIGURATION_REFERENCE.md',
         'docs/RELEASE_RUNBOOK_V1.md',
         'docs/POST_V1_BASELINE.md',
         'docs/RELEASE_NOTES_V1.0.1.md',

@@ -26,6 +26,17 @@ The complete machine-readable profile is
 mutable state outside the actual public document root. The runtime profile
 also requires `mbstring`, which is used by learner-facing pages.
 
+See [`PRODUCTION_CONFIGURATION_REFERENCE.md`](PRODUCTION_CONFIGURATION_REFERENCE.md)
+for the supported environment variables, private storage requirements,
+capability defaults, and provider-side HTTPS/session boundaries. This runbook
+and the configuration reference document the product architecture; they do
+not select or configure a live provider.
+
+The retained v1.0.1 package is immutable and does not contain Batch 775's new
+configuration reference or the package-builder update. Those files apply to a
+future package built from a committed candidate that includes them; they do
+not retroactively change the retained archive.
+
 ## Hosting selection checklist
 
 Choose a provider only if each minimum is confirmed:
@@ -121,6 +132,95 @@ The public `public/health.php` endpoint is intentionally lightweight. It
 returns only liveness/readiness and release identity; detailed Doctor output
 stays in CLI/developer surfaces.
 
+### Isolated installation rehearsal
+
+Run this procedure on a supported PHP host with enough private disk for the
+package, extraction, runtime state, and the authoritative release-test storage
+plan. Use synthetic data only and paths outside every web document root. Do
+not copy an existing `storage/` directory from a learner environment. The
+package builder refuses to overwrite outputs and records the source SHA and
+package digest in its external evidence file.
+
+From a clean checkout of the exact candidate commit, first verify that the
+working tree is clean and the storage planner passes. Then build to fresh,
+private paths:
+
+```sh
+git status --short
+git rev-parse HEAD
+php tools/release.php \
+  --output=/private/staging/boardprep-candidate.zip \
+  --evidence=/private/staging/boardprep-candidate.evidence.json
+sha256sum /private/staging/boardprep-candidate.zip
+```
+
+The `git status` output must be empty. The printed source SHA must equal the
+approved candidate. The package hash must match `package.sha256` in the
+external build-evidence JSON; keep both outside the web root. Extract the
+archive into a new, private directory. Do not reuse a live or earlier staging
+directory. Confirm the archive contains `public/`, `config/`, `tools/`, the
+canonical `storage/` inputs, and the configuration/runbook files, and does not
+contain `.env`, `.git/`, learner attempt/draft data, account-preview state,
+logs, or backup output.
+
+Create a private production environment from `.env.example`, using synthetic
+storage only. For the default JSON profile, the extracted canonical content
+may remain in that package's private `storage/`; let the application initialize
+empty mutable collections there. For a separate `APP_STORAGE_PATH`, copy only
+the canonical files named by `config/deployment-profile.json` from this same
+package, then use a new private directory for mutable state. Do not point the
+test at any existing learner data. For SQLite, set a fresh `DB_SQLITE_PATH`
+and run the documented migration/preflight path with `pdo_sqlite` present.
+
+With the variables supplied by the private shell environment (or a private
+`.env`), run from the extracted package root:
+
+```sh
+php -v
+php -m
+php tools/doctor.php --preflight --json
+php tools/doctor.php --smoke --json
+php tools/product-readiness.php --json
+php tools/doctor.php --health --portfolio --json
+```
+
+Require preflight and smoke to report `PASS`; health must return `PASS` and the
+candidate release identity. Product Readiness is recorded separately and may
+remain `NO` until owner, human, academic, and hosted evidence exists. Confirm
+that `display_errors` is off, `APP_DEBUG=false`, and production account,
+developer, reviewer, Doctor, and fixture routes are not registered. Verify
+the health response, static CSS/JavaScript assets, `/`, `/exams`, and one
+representative board/quiz route using the selected server's local staging
+endpoint. With the operator-provided staging URL assigned to `STAGING_URL`,
+the following safe read-only HTTP checks should all return success:
+
+```sh
+for path in /health.php / /exams /assets/css/style.css /assets/js/app-shell.js; do
+  curl --fail --silent --show-error "$STAGING_URL$path" >/dev/null || exit 1
+done
+for exam in LET CSE CLE NLE PLE CE CPA ME REE ARCH; do
+  curl --fail --silent --show-error "$STAGING_URL/exams?exam=$exam" >/dev/null || exit 1
+done
+```
+
+Confirm that `/developer`, `/api/doctor.php`, `/.env`, `/storage/questions.json`,
+`/config/app.php`, and `/tools/doctor.php` do not return private content. Run
+the existing `tools/Tests/TenBoardLearnerJourneyHttpTest.php`
+against the clean candidate source on a supported test host to cover all ten
+board entry points; this simulation uses an isolated synthetic fixture and
+does not verify the provider's web server. Remote production preflight/smoke
+and ten-board HTTP workflow evidence is still tied to its exact tested SHA.
+
+Record commands, source/package SHA, runtime modules, preflight/smoke output,
+route and asset status, and test exit codes in the private staging record.
+On failure, keep the environment closed, preserve the redacted diagnostic,
+discard only the newly created synthetic staging copy after confirming no
+operator needs its evidence, fix the reported runtime/configuration issue, and
+repeat on a fresh directory. Never repair a release package in place. Stop the
+local server cleanly and verify that the temporary synthetic state is no
+longer writable or served. A successful rehearsal is staging evidence only,
+not hosted production verification or authorization to open public access.
+
 ## Backup
 
 Before first deployment, update, or migration, stop/quiesce writes and record
@@ -130,10 +230,35 @@ the current release commit. Back up mutable state only:
 php tools/backup.php --output=/secure/path/boardprep-backup
 ```
 
-The backup contains a manifest and hashes for JSON mutable collections or the
-SQLite database. Canonical questions, taxonomy, and study content are supplied
-by the release package and are deliberately excluded from the mutable backup.
-Keep the backup outside the application and protect its permissions.
+The backup contains a manifest and hashes for JSON mutable collections or a
+SQLite snapshot. JSON backup now holds the shared storage lock through file
+copy and manifest verification. Application writers using `JsonStorage` wait
+for that lock. Quiesce writes anyway when capturing a complete deployment
+state: source revision, canonical release content, configuration, SQLite or
+JSON state, and provider-managed session/log state are not one transaction.
+SQLite uses `VACUUM INTO` for its database snapshot.
+
+This application-wide backup is **not encrypted by BoardPrep**. It covers
+mutable attempt, exam-draft, weakness, question-statistics, flashcard,
+question-report, learner-note, study-plan, and blueprint state. It excludes
+canonical questions/taxonomy/study content, `.env` and secrets, PHP sessions,
+logs, private account credentials, and application source. The package is the
+source for application code and canonical content. Encrypt the app-wide
+backup with an owner-approved provider or external backup mechanism before
+storing it away from the host; keep encryption material under separately
+approved custody. Do not expose the backup or encryption key in a web path or
+tracked file.
+
+An individual learner export is a portability file, not a backup. The Sodium
+encrypted account backup covers one private account and its account recovery
+state; it is not the application-wide database or a complete deployment
+backup. SQLite/JSON integrity manifests provide corruption detection, not
+confidentiality. MySQL is not supported by this release's backup tool.
+
+Keep the protected backup outside the application and public document root.
+Record its release SHA, storage mode, creation time, manifest verification,
+external encryption mechanism, access owner, and destination in the private
+operations record. Do not copy genuine learner records to a test host.
 
 Without SSH, use the provider's private account-backup facility or download a
 protected copy of `.env`, the private `storage/` state, and the SQLite file if
@@ -154,6 +279,67 @@ An actual restore requires an explicit destination and, for a live destination,
 `--confirm-live`; stop the application first. Never restore over current data
 without a verified backup and an explicit change decision.
 
+### Complete recovery sequence
+
+Use a maintenance window and keep public access closed until an authorized
+operator approves reopening. Restore into a private isolated directory first.
+
+1. Identify the incident and preserve relevant provider/application logs under
+   the approved privacy and retention rules. Record the last known-good
+   release commit and stop or quiesce writes when data consistency is at risk.
+2. Select a backup set whose release SHA, storage mode, timestamp, destination,
+   and encryption key custody are known. Verify the external encrypted object
+   before decrypting it into a private staging location.
+3. Run restore verification on an isolated target. This verifies the manifest
+   and prints a plan without writing data files:
+
+   ```sh
+   php tools/restore.php \
+     --input=/path/to/backup \
+     --destination=/private/restore-check \
+     --dry-run --json
+   ```
+
+   Never put decrypted data under the public root.
+4. Restore mutable storage into a new private destination. Restore `.env` and
+   any private key material only from the separately managed approved secret
+   store. Restore the exact application release and canonical assets from the
+   release package recorded with the backup.
+5. Verify owner/group and narrow permissions for app storage, SQLite parent,
+   PHP session path, logs, and backup locations. Confirm the actual document
+   root cannot serve any private path.
+6. For SQLite, run application preflight/migrations as documented and confirm
+   the database opens with foreign keys and its expected schema. For JSON,
+   parse the mutable collections and confirm the restore manifest and
+   collection shape. Do not merge a partial restore into live state.
+7. In isolated staging, run Doctor preflight and smoke, then verify a
+   synthetic examination start, answer, submit, result/history, export, and
+   deletion path. Do not use production learner values as smoke-test data.
+8. Have the designated operator review evidence and approve the recovery.
+   Reopen public access only after explicit owner/operator approval.
+9. Monitor health, private error logs, storage growth, failed writes, sessions,
+   and backup completion after reopening; record any recovery gap or data-loss
+   window accurately.
+
+The code does not make a multi-file JSON restore atomic. Restore into a fresh
+directory, validate it, then switch the configured storage path during a
+maintenance window. For SQLite, restore into a separate database path and
+switch only after checks. A complete recovery also needs the matching release
+package, owner-approved environment/secrets, canonical source assets, provider
+logs/session policy, and working encryption-key access. Current automation
+does not establish those provider-side procedures.
+
+### Recovery objectives (proposal only)
+
+- **Proposed RPO:** at most 24 hours only if the owner approves and the
+  operator later verifies an application-wide encrypted backup interval no
+  longer than 24 hours. No such schedule is configured or guaranteed.
+- **Proposed RTO:** target eight business hours after incident declaration,
+  contingent on provider access, a verified backup, available release package,
+  and successful staging validation. This is untested, not a guarantee, and
+  requires owner approval and a timed rehearsal before any commitment to
+  learners.
+
 ## Deploy
 
 Before a public launch, run `php tools/product-readiness.php` in addition to
@@ -163,27 +349,35 @@ acceptance, and board-journey evidence are recorded. A technical release PASS
 does not waive those product checks; see [`PRODUCT_READINESS.md`](PRODUCT_READINESS.md).
 
 1. Record the previous known-good commit and back up persistent state.
-2. Prepare the domain or subdomain, point DNS to the provider, enable HTTPS,
+2. Record the exact approved release SHA, owner GO for the deployment window,
+   academic reviewer disposition, Product Readiness result, provider/runtime
+   compatibility, measured storage capacity, secret availability, and verified
+   backup destination. Keep public learner accounts closed.
+3. Prepare the domain or subdomain, point DNS to the provider, enable HTTPS,
    and confirm PHP receives the HTTPS state for secure session cookies.
-3. Upload and extract the exact package into a private application directory.
+4. Upload and extract the exact package into a private application directory.
    Keep the retained release zip outside the document root too.
-4. Prepare durable writable storage outside the document root. The package's
+5. Prepare durable writable storage outside the document root. The package's
    `storage/` contains private canonical content as well as the default place
    for mutable JSON. Preserve it and `.env` during updates. If using a separate
    `APP_STORAGE_PATH`, copy the package's canonical `storage/` JSON files into
    that private directory before first use; preflight expects them there.
-5. Set production configuration and permissions. Prefer owner-only access; use
+6. Set production configuration and permissions. Prefer owner-only access; use
    the narrowest owner/group permissions the PHP worker supports. Do not use
    world-writable directories. The PHP process needs write access to the
    configured JSON storage, SQLite parent directory if selected, and its
    session-save path.
-6. Run remote preflight/smoke/backup CLI commands when SSH or a controlled PHP
+7. Run remote preflight/smoke/backup CLI commands when SSH or a controlled PHP
    CLI task exists. Without SSH, do the package preflight locally, confirm
    server PHP/extensions and permissions in the panel, then use the safe HTTP
    checks below. This does not verify server-side CLI results.
-7. Accept traffic only after route, health, session, and sensitive-file checks
+8. Start the application behind the HTTPS web server, verify `/health.php`,
+   static assets, all ten board entry points, and representative examination
+   routes. Confirm account and developer/reviewer routes remain unavailable in
+   production.
+9. Accept traffic only after route, health, session, and sensitive-file checks
    pass. Use a maintenance window for replacement; no zero-downtime claim is
-   made.
+   made. Obtain final owner authorization before opening public learner access.
 
 ### `public/` as document root
 
@@ -300,10 +494,20 @@ the same checklist succeeds against the real URL.
 
 ## Rollback
 
-Stop or quiesce the application, switch code to the previous recorded
-known-good release, and rerun preflight and the smoke checklist. Restore data
-only when state/schema compatibility requires it, using the verified backup
-and an explicit restore decision. Do not use an unreviewed destructive reset.
+Before release, identify and retain the previous known-good package and commit,
+its matching configuration reference, and a verified backup. Confirm that the
+previous release can read the current storage schema. Define rollback triggers
+with the owner/operator, such as failed health, broken learner journeys,
+incorrect release identity, or confirmed data-write errors.
+
+On rollback, suspend writes, switch the application package/configuration to
+the previous known-good release, and run its preflight and learner smoke. Keep
+current data until schema compatibility is established. Restore storage only
+if the current data is corrupt or incompatible; use an isolated validated
+restore and an explicit owner/operator decision. A source-code switch alone is
+not sufficient after an incompatible migration. Recheck domain routing,
+HTTPS/cookies, health, ten-board entry points, and one synthetic examination
+journey, then require operator approval before reopening access.
 
 For a no-symlink host, keep the previous private release directory and change
 the shim's private-root path during the maintenance window. Preserve the
@@ -362,3 +566,22 @@ directory or archive until the new one passes smoke. Simple shared-hosting
 replacement during a maintenance window is supported only when the provider
 meets the checklist above. A release-directory strategy works without
 symlinks; zero-downtime is not claimed.
+
+### Operator checklist (proposed cadence; owner approval required)
+
+- **Daily:** check the safe health endpoint, provider alerts/private error log,
+  disk and inode headroom, and whether the owner-approved backup completed and
+  its integrity check passed. Do not include learner content in routine logs.
+- **Weekly:** verify an encrypted off-host backup's freshness and access
+  boundary, review storage growth and failed-write signals, and confirm
+  operator access still matches the approved list.
+- **Monthly:** review PHP/runtime and dependency security updates, test changes
+  in staging, verify the latest release/rollback package inventory, and run an
+  isolated restore exercise on synthetic or specifically authorized data.
+- **Incident-driven:** suspend writes where needed, preserve only approved
+  evidence, follow the recovery sequence, document the verified loss window,
+  and obtain owner approval before service is reopened.
+
+These are proposed operator tasks, not an installed scheduler or a configured
+backup/retention commitment. The owner and provider must approve cadence,
+retention, contacts, and evidence handling.
