@@ -164,6 +164,11 @@ $traceabilitySummaryBefore = json_encode($traceabilityReport->summary, JSON_THRO
 $traceabilityRelease = ReleaseReadinessService::audit($traceabilityReport);
 $traceabilityEvidence = (array) ($traceabilityRelease['release_domains']['SOURCE_TRACEABILITY']['evidence'] ?? []);
 $assert(($traceabilityRelease['release_domains']['SOURCE_TRACEABILITY']['status'] ?? '') === 'REVIEW', 'Source review evidence did not remain open after adding report detail.');
+$traceabilityReason = (string) ($traceabilityRelease['release_domains']['SOURCE_TRACEABILITY']['reason'] ?? '');
+$assert(str_contains($traceabilityReason, 'No hard source defects or source readiness failures were found')
+    && str_contains($traceabilityReason, '2 semantic-fit or scope review signals remain')
+    && str_contains($traceabilityReason, 'non-blocking for the Doctor release gate'),
+    'Nonblocking source review signals were described as hard release-blocking defects.');
 $assert(($traceabilityEvidence['review_signals'] ?? -1) === 2
     && ($traceabilityEvidence['review_signal_breakdown']['structural_not_actionable'] ?? -1) === 1
     && ($traceabilityEvidence['review_signal_breakdown']['currentness_unknown'] ?? -1) === 1,

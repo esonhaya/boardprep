@@ -58,6 +58,22 @@ final class ReleaseReadinessService
         $eligibilityDefects = self::issueCount($issues, static fn(array $issue): bool => ($issue['category'] ?? '') === 'ELIGIBILITY' && ($issue['status'] ?? '') === 'FAIL');
         $taxonomyDefects = self::issueCount($issues, static fn(array $issue): bool => ($issue['category'] ?? '') === 'TAXONOMY' && ($issue['status'] ?? '') === 'FAIL');
         $sourceIssueDefects = self::issueCount($issues, static fn(array $issue): bool => in_array(($issue['category'] ?? ''), ['SOURCE_STUDY', 'SOURCE_READINESS'], true) && ($issue['status'] ?? '') === 'FAIL');
+        if ($hardSource + $sourceIssueDefects > 0) {
+            $sourceTraceabilityReason = sprintf(
+                'Release-blocking source defects are present: %d hard source defects and %d source readiness failures; semantic-fit and scope uncertainty remain review signals.',
+                $hardSource,
+                $sourceIssueDefects
+            );
+        } elseif ($reviewSignals > 0) {
+            $reviewLabel = $reviewSignals === 1
+                ? '1 semantic-fit or scope review signal remains'
+                : $reviewSignals . ' semantic-fit or scope review signals remain';
+            $sourceTraceabilityReason = 'No hard source defects or source readiness failures were found; '
+                . $reviewLabel
+                . ' for editorial review and are non-blocking for the Doctor release gate.';
+        } else {
+            $sourceTraceabilityReason = 'No hard source defects, source readiness failures, or source review signals were reported.';
+        }
 
         $domains = [];
         $domains['CONTENT_INTEGRITY'] = self::domain(
@@ -82,7 +98,7 @@ final class ReleaseReadinessService
                     $reviewSignals
                 ),
             ],
-            'Hard source defects block release; semantic fit and scope uncertainty remain review signals.'
+            $sourceTraceabilityReason
         );
         $domains['STUDY_TRACEABILITY'] = self::domain(
             ($hardStudy + $hardTraceability) > 0 ? 'FAIL' : 'PASS',
