@@ -42,75 +42,90 @@ final class BackupService
         }
 
         $driver = strtolower((string) (Environment::get('DB_DRIVER', 'json') ?? 'json'));
-        $files = [];
-        $storagePath = self::storagePath($root);
-        if ($driver === 'json') {
-            $lockPath = $storagePath . '/.storage.lock';
-            $lock = fopen($lockPath, 'c');
-            if ($lock === false || !flock($lock, LOCK_SH)) {
-                throw new RuntimeException('Unable to acquire a consistent JSON storage snapshot lock.');
-            }
-            try {
+        $jsonLock = null;
+        $jsonLockHeld = false;
+
+        try {
+            $files = [];
+            $storagePath = self::storagePath($root);
+            if ($driver === 'json') {
+                $lockPath = $storagePath . '/.storage.lock';
+                $jsonLock = fopen($lockPath, 'c');
+                if ($jsonLock === false) {
+                    throw new RuntimeException('Unable to acquire a consistent JSON storage snapshot lock.');
+                }
+                if (!flock($jsonLock, LOCK_SH)) {
+                    throw new RuntimeException('Unable to acquire a consistent JSON storage snapshot lock.');
+                }
+                $jsonLockHeld = true;
                 foreach (self::JSON_BACKUP_FILES as $name) {
                     $source = $storagePath . '/' . $name;
                     if (!is_file($source)) continue;
                     $files[] = ['source_path' => $source, 'source' => self::label($source, $root), 'relative' => 'json/' . $name, 'bytes' => filesize($source) ?: 0, 'sha256' => hash_file('sha256', $source) ?: ''];
                 }
-            } finally {
-                flock($lock, LOCK_UN);
-                fclose($lock);
-            }
-        } elseif ($driver === 'sqlite') {
-            $source = self::sqlitePath($root);
-            if (!is_file($source)) throw new RuntimeException('SQLite database does not exist; initialize it before backup.');
-            if (!$dryRun) {
-                if (!mkdir($output . '/sqlite', 0770, true) && !is_dir($output . '/sqlite')) throw new RuntimeException('Unable to create SQLite backup directory.');
-                $destination = $output . '/sqlite/boardprep.sqlite';
-                try {
-                    $pdo = new PDO('sqlite:' . $source, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-                    $pdo->exec('PRAGMA wal_checkpoint(FULL)');
-                    $quoted = str_replace("'", "''", $destination);
-                    $pdo->exec("VACUUM INTO '{$quoted}'");
-                } catch (Throwable $exception) {
-                    throw new RuntimeException('Unable to create a consistent SQLite backup.', 0, $exception);
+            } elseif ($driver === 'sqlite') {
+                $source = self::sqlitePath($root);
+                if (!is_file($source)) throw new RuntimeException('SQLite database does not exist; initialize it before backup.');
+                if (!$dryRun) {
+                    if (!mkdir($output . '/sqlite', 0770, true) && !is_dir($output . '/sqlite')) throw new RuntimeException('Unable to create SQLite backup directory.');
+                    $destination = $output . '/sqlite/boardprep.sqlite';
+                    try {
+                        $pdo = new PDO('sqlite:' . $source, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+                        $pdo->exec('PRAGMA wal_checkpoint(FULL)');
+                        $quoted = str_replace("'", "''", $destination);
+                        $pdo->exec("VACUUM INTO '{$quoted}'");
+                    } catch (Throwable $exception) {
+                        throw new RuntimeException('Unable to create a consistent SQLite backup.', 0, $exception);
+                    }
+                    $files[] = ['source_path' => $destination, 'source' => 'sqlite/boardprep.sqlite', 'relative' => 'sqlite/boardprep.sqlite', 'bytes' => filesize($destination) ?: 0, 'sha256' => hash_file('sha256', $destination) ?: ''];
+                } else {
+                    $files[] = ['source_path' => $source, 'source' => self::label($source, $root), 'relative' => 'sqlite/boardprep.sqlite', 'bytes' => filesize($source) ?: 0, 'sha256' => hash_file('sha256', $source) ?: ''];
                 }
-                $files[] = ['source_path' => $destination, 'source' => 'sqlite/boardprep.sqlite', 'relative' => 'sqlite/boardprep.sqlite', 'bytes' => filesize($destination) ?: 0, 'sha256' => hash_file('sha256', $destination) ?: ''];
             } else {
-                $files[] = ['source_path' => $source, 'source' => self::label($source, $root), 'relative' => 'sqlite/boardprep.sqlite', 'bytes' => filesize($source) ?: 0, 'sha256' => hash_file('sha256', $source) ?: ''];
+                throw new RuntimeException('Backup helper supports JSON and SQLite modes; MySQL requires a database-native backup.');
             }
-        } else {
-            throw new RuntimeException('Backup helper supports JSON and SQLite modes; MySQL requires a database-native backup.');
-        }
 
-        if ($files === []) throw new RuntimeException('No mutable persistent state was found to back up.');
-        $manifestFiles = array_map(static function (array $file): array {
-            unset($file['source_path']);
-            return $file;
-        }, $files);
-        $manifest = [
-            'product' => ReleaseIdentity::current($root)['product'],
-            'product_version' => ReleaseIdentity::current($root)['product_version'],
-            'build_commit' => ReleaseIdentity::current($root)['build_commit'],
-            'created_at' => gmdate('c'),
-            'storage_mode' => $driver,
-            'storage_version' => $driver === 'sqlite' ? 'database/migrations' : 'json-collections-v1',
-            'canonical_content_excluded' => true,
-            'files' => $manifestFiles,
-        ];
-        if ($dryRun) return ['status' => 'PASS', 'dry_run' => true, 'destination' => self::label($output, $root), 'manifest' => $manifest];
+            if ($files === []) throw new RuntimeException('No mutable persistent state was found to back up.');
+            $manifestFiles = array_map(static function (array $file): array {
+                unset($file['source_path']);
+                return $file;
+            }, $files);
+            $manifest = [
+                'product' => ReleaseIdentity::current($root)['product'],
+                'product_version' => ReleaseIdentity::current($root)['product_version'],
+                'build_commit' => ReleaseIdentity::current($root)['build_commit'],
+                'created_at' => gmdate('c'),
+                'storage_mode' => $driver,
+                'storage_version' => $driver === 'sqlite' ? 'database/migrations' : 'json-collections-v1',
+                'canonical_content_excluded' => true,
+                'files' => $manifestFiles,
+            ];
+            if ($dryRun) return ['status' => 'PASS', 'dry_run' => true, 'destination' => self::label($output, $root), 'manifest' => $manifest];
 
-        if (!is_dir($output) && !mkdir($output, 0770, true) && !is_dir($output)) throw new RuntimeException('Unable to create backup destination.');
-        foreach ($files as $file) {
-            $destination = $output . '/' . $file['relative'];
-            $directory = dirname($destination);
-            if (!is_dir($directory) && !mkdir($directory, 0770, true) && !is_dir($directory)) throw new RuntimeException('Unable to create backup directory.');
-            if ((string) $file['source_path'] !== $destination && !copy((string) $file['source_path'], $destination)) {
-                throw new RuntimeException('Unable to copy persistent state into backup.');
+            if (!is_dir($output) && !mkdir($output, 0770, true) && !is_dir($output)) throw new RuntimeException('Unable to create backup destination.');
+            foreach ($files as $file) {
+                $destination = $output . '/' . $file['relative'];
+                $directory = dirname($destination);
+                if (!is_dir($directory) && !mkdir($directory, 0770, true) && !is_dir($directory)) throw new RuntimeException('Unable to create backup directory.');
+                if ((string) $file['source_path'] !== $destination && !copy((string) $file['source_path'], $destination)) {
+                    throw new RuntimeException('Unable to copy persistent state into backup.');
+                }
+            }
+            $json = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . PHP_EOL;
+            if (file_put_contents($output . '/backup-manifest.json', $json, LOCK_EX) === false) throw new RuntimeException('Unable to write backup manifest.');
+
+            $verification = self::verify($root, $output);
+            if (($verification['status'] ?? '') !== 'PASS') {
+                throw new RuntimeException('Created backup failed its integrity verification.');
+            }
+
+            return ['status' => 'PASS', 'dry_run' => false, 'destination' => self::label($output, $root), 'manifest' => $manifest];
+        } finally {
+            if (is_resource($jsonLock)) {
+                if ($jsonLockHeld) @flock($jsonLock, LOCK_UN);
+                fclose($jsonLock);
             }
         }
-        $json = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . PHP_EOL;
-        if (file_put_contents($output . '/backup-manifest.json', $json, LOCK_EX) === false) throw new RuntimeException('Unable to write backup manifest.');
-        return ['status' => 'PASS', 'dry_run' => false, 'destination' => self::label($output, $root), 'manifest' => $manifest];
     }
 
     /** @return array<string,mixed> */

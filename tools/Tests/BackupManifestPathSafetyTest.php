@@ -148,7 +148,126 @@ try {
     }
     $assert(file_get_contents($outsideTarget) === "[\"preserved\"]\n", 'Restore changed a file outside its requested destination through a symlink.');
 
-    echo "[PASS] Backup verification rejects traversal, absolute, unknown, wrong-mode, duplicate, and symlink paths; restore does not follow a destination symlink and valid JSON collection restore remains supported.\n";
+    if (!function_exists('pcntl_fork') || !is_dir('/proc/self/fd')) {
+        throw new RuntimeException('JSON backup lock-lifetime regression requires pcntl and procfs.');
+    }
+
+    // Keep a synthetic JSON collection large enough to observe the snapshot
+    // window. A competing writer must remain blocked until the backup and its
+    // manifest verification both finish.
+    $lockRoot = $temporary . '/json-lock-lifetime';
+    $lockStorage = $lockRoot . '/storage';
+    $lockBackup = $lockRoot . '/backup';
+    mkdir($lockStorage, 0700, true);
+    $attemptsPath = $lockStorage . '/attempts.json';
+    $attempts = fopen($attemptsPath, 'wb');
+    if ($attempts === false) throw new RuntimeException('Unable to create the synthetic JSON backup fixture.');
+    fwrite($attempts, '[');
+    for ($index = 0; $index < 32; $index++) fwrite($attempts, str_repeat(' ', 1024 * 1024));
+    fwrite($attempts, "]\n");
+    fclose($attempts);
+    $initialHash = hash_file('sha256', $attemptsPath);
+
+    $previousStorage = $_ENV['APP_STORAGE_PATH'] ?? null;
+    $previousDriver = $_ENV['DB_DRIVER'] ?? null;
+    $_ENV['APP_STORAGE_PATH'] = $lockStorage;
+    $_ENV['DB_DRIVER'] = 'json';
+    putenv('APP_STORAGE_PATH=' . $lockStorage);
+    putenv('DB_DRIVER=json');
+
+    $lockPath = $lockStorage . '/.storage.lock';
+    $gateLock = fopen($lockPath, 'c');
+    if ($gateLock === false || !flock($gateLock, LOCK_SH)) throw new RuntimeException('Unable to prepare the isolated JSON snapshot gate.');
+
+    $backupFinished = $lockRoot . '/backup-finished';
+    $backupFailed = $lockRoot . '/backup-failed';
+    $writerAttempting = $lockRoot . '/writer-attempting';
+    $writerAcquired = $lockRoot . '/writer-acquired';
+    $servicePid = pcntl_fork();
+    if ($servicePid === -1) throw new RuntimeException('Unable to start the isolated JSON backup process.');
+    if ($servicePid === 0) {
+        fclose($gateLock);
+        try {
+            $report = BackupService::create($root, $lockBackup);
+            if (($report['status'] ?? '') !== 'PASS') throw new RuntimeException('BackupService returned a non-PASS result.');
+            file_put_contents($backupFinished, 'finished');
+            exit(0);
+        } catch (Throwable $exception) {
+            file_put_contents($backupFailed, $exception->getMessage());
+            exit(1);
+        }
+    }
+
+    $serviceHasLock = false;
+    $lockDeadline = microtime(true) + 10;
+    while (microtime(true) < $lockDeadline && !$serviceHasLock) {
+        foreach (glob('/proc/' . $servicePid . '/fd/*') ?: [] as $descriptor) {
+            if (readlink($descriptor) === $lockPath) {
+                $serviceHasLock = true;
+                break;
+            }
+        }
+        if (!$serviceHasLock) usleep(1000);
+    }
+    $assert($serviceHasLock, 'BackupService did not open the isolated storage lock.');
+
+    $writerPid = pcntl_fork();
+    if ($writerPid === -1) throw new RuntimeException('Unable to start the isolated competing writer.');
+    if ($writerPid === 0) {
+        fclose($gateLock);
+        $handle = fopen($lockPath, 'c');
+        if ($handle === false) exit(2);
+        file_put_contents($writerAttempting, 'attempting');
+        if (!flock($handle, LOCK_EX)) exit(3);
+        // Give a completing service process time to publish its return marker.
+        // If the lock was released after hashing but before copying, this
+        // writer enters during the large copy and invalidates the manifest.
+        usleep(25000);
+        $phase = is_file($backupFinished) ? 'AFTER_BACKUP' : 'DURING_BACKUP';
+        file_put_contents($writerAcquired, $phase);
+        if ($phase === 'DURING_BACKUP') file_put_contents($attemptsPath, "[\"concurrent writer\"]\n");
+        flock($handle, LOCK_UN);
+        fclose($handle);
+        exit(0);
+    }
+
+    $attemptDeadline = microtime(true) + 10;
+    while (!is_file($writerAttempting) && microtime(true) < $attemptDeadline) usleep(1000);
+    $assert(is_file($writerAttempting), 'Competing writer did not begin its lock attempt.');
+    flock($gateLock, LOCK_UN);
+    fclose($gateLock);
+
+    $finishDeadline = microtime(true) + 20;
+    while (!is_file($backupFinished) && !is_file($backupFailed) && microtime(true) < $finishDeadline) usleep(1000);
+    $serviceWait = pcntl_waitpid($servicePid, $serviceStatus);
+    $writerWait = pcntl_waitpid($writerPid, $writerStatus);
+    $assert($serviceWait === $servicePid && pcntl_wifexited($serviceStatus) && pcntl_wexitstatus($serviceStatus) === 0,
+        'Concurrent JSON backup failed: ' . (is_file($backupFailed) ? (string) file_get_contents($backupFailed) : 'service timeout or abnormal exit'));
+    $assert($writerWait === $writerPid && pcntl_wifexited($writerStatus) && pcntl_wexitstatus($writerStatus) === 0, 'Concurrent JSON writer failed.');
+    $assert((string) file_get_contents($writerAcquired) === 'AFTER_BACKUP', 'JSON mutation lock was released before the consistent backup and verification completed.');
+    $assert(BackupService::verify($root, $lockBackup)['status'] === 'PASS', 'Concurrent JSON backup did not verify.');
+    $assert(hash_file('sha256', $lockBackup . '/json/attempts.json') === $initialHash, 'Concurrent writer changed the synthetic backup snapshot.');
+
+    if ($previousStorage === null) {
+        unset($_ENV['APP_STORAGE_PATH']);
+        putenv('APP_STORAGE_PATH');
+    } else {
+        $_ENV['APP_STORAGE_PATH'] = $previousStorage;
+        putenv('APP_STORAGE_PATH=' . $previousStorage);
+    }
+    if ($previousDriver === null) {
+        unset($_ENV['DB_DRIVER']);
+        putenv('DB_DRIVER');
+    } else {
+        $_ENV['DB_DRIVER'] = $previousDriver;
+        putenv('DB_DRIVER=' . $previousDriver);
+    }
+
+    echo "[PASS] Backup verification rejects unsafe paths; JSON snapshot locking blocks concurrent writes through copy and integrity verification.\n";
 } finally {
+    if (isset($gateLock) && is_resource($gateLock)) {
+        @flock($gateLock, LOCK_UN);
+        fclose($gateLock);
+    }
     $removeTree($temporary);
 }

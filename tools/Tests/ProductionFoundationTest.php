@@ -70,6 +70,7 @@ $assert($status === 0 && is_array($health) && ($health['status'] ?? '') === 'PAS
 $assert(($health['product_version'] ?? '') === '1.0.1', 'public health did not expose the patch release identity');
 
 $temporary = sys_get_temp_dir() . '/boardprep-foundation-' . bin2hex(random_bytes(4));
+$syntheticStorage = $temporary . '/storage';
 $backup = $temporary . '/backup';
 $restore = $temporary . '/restore';
 $removeTree = static function (string $directory) use (&$removeTree): void {
@@ -83,18 +84,31 @@ $removeTree = static function (string $directory) use (&$removeTree): void {
 };
 mkdir($temporary, 0770, true);
 try {
-    [$status, $stdout] = $run('tools/backup.php --output=' . escapeshellarg($backup) . ' --json', $environment);
+    // Backup contracts must never copy the checkout's real learner storage
+    // into a temporary test directory. Seed only an isolated synthetic row.
+    mkdir($syntheticStorage, 0700, true);
+    file_put_contents(
+        $syntheticStorage . '/attempts.json',
+        json_encode([['id' => 'synthetic-foundation-attempt']], JSON_THROW_ON_ERROR) . "\n"
+    );
+    $backupEnvironment = array_merge($environment, ['APP_STORAGE_PATH' => $syntheticStorage]);
+
+    [$status, $stdout] = $run('tools/backup.php --output=' . escapeshellarg($backup) . ' --json', $backupEnvironment);
     $backupReport = json_decode(trim($stdout), true);
     $assert($status === 0 && is_array($backupReport) && ($backupReport['status'] ?? '') === 'PASS', 'backup helper did not pass');
     $assert(is_file($backup . '/backup-manifest.json'), 'backup manifest missing');
+    $backupRows = json_decode((string) file_get_contents($backup . '/json/attempts.json'), true, 512, JSON_THROW_ON_ERROR);
+    $assert(($backupRows[0]['id'] ?? '') === 'synthetic-foundation-attempt', 'backup did not use the isolated synthetic storage fixture');
 
-    [$status, $stdout] = $run('tools/restore.php --input=' . escapeshellarg($backup) . ' --destination=' . escapeshellarg($restore) . ' --dry-run --json', $environment);
+    [$status, $stdout] = $run('tools/restore.php --input=' . escapeshellarg($backup) . ' --destination=' . escapeshellarg($restore) . ' --dry-run --json', $backupEnvironment);
     $restorePlan = json_decode(trim($stdout), true);
     $assert($status === 0 && is_array($restorePlan) && ($restorePlan['status'] ?? '') === 'PASS', 'restore dry-run did not pass');
 
-    [$status, $stdout] = $run('tools/restore.php --input=' . escapeshellarg($backup) . ' --destination=' . escapeshellarg($restore) . ' --json', $environment);
+    [$status, $stdout] = $run('tools/restore.php --input=' . escapeshellarg($backup) . ' --destination=' . escapeshellarg($restore) . ' --json', $backupEnvironment);
     $restoreReport = json_decode(trim($stdout), true);
     $assert($status === 0 && is_array($restoreReport) && ($restoreReport['status'] ?? '') === 'PASS', 'restore readback did not pass');
+    $restoredRows = json_decode((string) file_get_contents($restore . '/attempts.json'), true, 512, JSON_THROW_ON_ERROR);
+    $assert(($restoredRows[0]['id'] ?? '') === 'synthetic-foundation-attempt', 'restore did not preserve the synthetic fixture row');
 } finally {
     $removeTree($temporary);
     @unlink($sqlitePath);
