@@ -37,4 +37,28 @@ function ensurePrivateEvidenceDirectory(evidenceDirectory) {
   return evidencePath;
 }
 
-module.exports = { ensurePrivateEvidenceDirectory, privateFixturePathFor };
+/** Remove only a private, current-user handoff before the next serialized browser server starts. */
+function removePrivateFixtureHandoff(evidenceDirectory) {
+  const evidencePath = ensurePrivateEvidenceDirectory(evidenceDirectory);
+  const privatePath = privateFixturePathFor(evidencePath);
+  let stat;
+  try {
+    stat = fs.lstatSync(privatePath);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return false;
+    throw error;
+  }
+
+  if (!stat.isFile() || stat.isSymbolicLink()
+      || (typeof process.getuid === 'function' && stat.uid !== process.getuid())
+      || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
+    const error = new Error('The private browser fixture handoff is not an owner-only regular file.');
+    error.code = 'PRIVATE_FIXTURE_HANDOFF_UNSAFE';
+    throw error;
+  }
+
+  fs.unlinkSync(privatePath);
+  return true;
+}
+
+module.exports = { ensurePrivateEvidenceDirectory, privateFixturePathFor, removePrivateFixtureHandoff };

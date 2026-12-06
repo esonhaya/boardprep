@@ -106,6 +106,13 @@ test('Site Explorer reports are exact-commit, coverage-complete, and exclude raw
   assert.match(accountRunner, /writeMissingReport/);
   assert.match(runner, /expectedCommit:\s*testedCommit/);
   assert.match(accountRunner, /expectedCommit:\s*testedCommit/);
+  const siteReportPosition = runner.indexOf("reportOutcome('site', result");
+  const cleanupPosition = runner.indexOf('removePrivateFixtureHandoff(evidenceDirectory)', siteReportPosition);
+  const accountRunPosition = runner.indexOf("'tests/browser/accounts/account-auth.spec.cjs'", siteReportPosition);
+  assert.ok(siteReportPosition >= 0 && cleanupPosition > siteReportPosition && cleanupPosition < accountRunPosition,
+    'the first server private handoff must be securely removed before the account explorer starts its next server');
+  assert.match(runner, /fixtureDiagnostic:\s*kind === 'account' \? readFixtureHandoffDiagnostic\(evidenceDirectory\) : null/,
+    'a missing account report must retain the sanitized handoff stage and filesystem error code');
   assert.match(accountSpec, /diagnostics:\s*\[\]/);
   assert.match(accountSpec, /status === 'INCOMPLETE' && fixtureDiagnosticCode/,
     'a private fixture handoff failure must be reported as incomplete infrastructure, not a learner defect');

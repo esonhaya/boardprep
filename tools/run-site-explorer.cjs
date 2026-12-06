@@ -6,8 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { readReport, reportPathFor, writeMissingReport } = require('./explorer-report-contract.cjs');
-const { ensurePrivateEvidenceDirectory } = require('../tests/browser/private-fixture-path.cjs');
+const { readFixtureHandoffDiagnostic, readReport, reportPathFor, writeMissingReport } = require('./explorer-report-contract.cjs');
+const { ensurePrivateEvidenceDirectory, removePrivateFixtureHandoff } = require('../tests/browser/private-fixture-path.cjs');
 
 if (process.platform === 'android') {
   console.error('SITE_EXPLORER=UNAVAILABLE_LOCAL_CHROMIUM');
@@ -85,6 +85,7 @@ const reportOutcome = (kind, processResult, prefix) => {
         mode,
         seed,
         processResult,
+        fixtureDiagnostic: kind === 'account' ? readFixtureHandoffDiagnostic(evidenceDirectory) : null,
       });
       console.error(`${prefix}_REPORT_DIAGNOSTIC=${fallback.state}`);
       outcome = readReport({
@@ -114,7 +115,22 @@ const reportOutcome = (kind, processResult, prefix) => {
 reportOutcome('site', result, 'SITE_EXPLORER');
 
 console.log('SITE_EXPLORER_SUITE=authentication');
-const authResult = spawnSync(process.execPath, [
+const cleanupFixtureHandoff = () => {
+  try {
+    const removed = removePrivateFixtureHandoff(evidenceDirectory);
+    console.log(`SITE_EXPLORER_FIXTURE_HANDOFF_CLEANUP=${removed ? 'REMOVED' : 'ALREADY_ABSENT'}`);
+    return true;
+  } catch (error) {
+    const code = error?.code === 'PRIVATE_FIXTURE_HANDOFF_UNSAFE'
+      ? 'PRIVATE_FIXTURE_HANDOFF_UNSAFE'
+      : 'CLEANUP_FAILED';
+    console.error(`SITE_EXPLORER_FIXTURE_HANDOFF_CLEANUP=FAILED code=${code}`);
+    exitStatus = 1;
+    return false;
+  }
+};
+const canStartAccountExplorer = cleanupFixtureHandoff();
+const authResult = canStartAccountExplorer ? spawnSync(process.execPath, [
   playwrightCli,
   'test',
   '--config=tests/browser/playwright.config.cjs',
@@ -124,7 +140,8 @@ const authResult = spawnSync(process.execPath, [
   cwd: root,
   env: { ...env, BOARDPREP_AUTH_EXPLORER: '1' },
   stdio: 'inherit',
-});
+}) : { status: 1, signal: null, error: { code: 'PRIVATE_FIXTURE_HANDOFF_CLEANUP_FAILED' } };
+if (canStartAccountExplorer && !cleanupFixtureHandoff()) exitStatus = 1;
 if ((authResult.status ?? 1) !== 0) exitStatus = authResult.status ?? 1;
 
 reportOutcome('account', authResult, 'AUTH_EXPLORER');

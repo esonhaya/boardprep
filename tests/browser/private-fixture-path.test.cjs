@@ -5,7 +5,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { ensurePrivateEvidenceDirectory, privateFixturePathFor } = require('./private-fixture-path.cjs');
+const { ensurePrivateEvidenceDirectory, privateFixturePathFor, removePrivateFixtureHandoff } = require('./private-fixture-path.cjs');
 
 test('private browser handoff is a per-run sidecar outside the uploadable evidence tree', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boardprep-private-handoff-contract-'));
@@ -48,5 +48,32 @@ test('evidence directory creation is private and refuses permissive or symlinked
     const link = path.join(root, 'link');
     fs.symlinkSync(target, link);
     assert.throws(() => ensurePrivateEvidenceDirectory(link), { code: 'EVIDENCE_DIRECTORY_UNSAFE' });
+  }
+});
+
+test('serialized explorer runs remove a secure sidecar so the next server can create its own handoff', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'boardprep-private-handoff-cleanup-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const evidenceDirectory = ensurePrivateEvidenceDirectory(path.join(root, 'evidence'));
+  const privatePath = privateFixturePathFor(evidenceDirectory);
+  let descriptor = fs.openSync(privatePath, 'wx', 0o600);
+  fs.writeSync(descriptor, '{"fixture":"first run"}\n');
+  fs.closeSync(descriptor);
+
+  assert.equal(removePrivateFixtureHandoff(evidenceDirectory), true);
+  assert.equal(fs.existsSync(privatePath), false);
+  assert.equal(removePrivateFixtureHandoff(evidenceDirectory), false, 'already-clean handoffs are idempotent');
+
+  descriptor = fs.openSync(privatePath, 'wx', 0o600);
+  fs.closeSync(descriptor);
+  assert.equal(fs.lstatSync(privatePath).mode & 0o077, 0, 'the next server creates a fresh owner-only handoff');
+
+  if (process.platform !== 'win32') {
+    fs.unlinkSync(privatePath);
+    const target = path.join(root, 'private-target');
+    fs.writeFileSync(target, 'preserve caller data\n', { mode: 0o600 });
+    fs.symlinkSync(target, privatePath);
+    assert.throws(() => removePrivateFixtureHandoff(evidenceDirectory), { code: 'PRIVATE_FIXTURE_HANDOFF_UNSAFE' });
+    assert.equal(fs.lstatSync(privatePath).isSymbolicLink(), true, 'unsafe paths fail closed without deleting caller data');
   }
 });
