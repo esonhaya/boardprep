@@ -6,7 +6,7 @@
 
 **Authorized and remote SHA:** `5030f8c09c878f536371a2e61eebabac8806a8d6`
 
-**Local application correction commit:** `8d53261b6d7ea4c39ed0bbb6676045fff3ed3624`
+**Local application / release-reporting corrections:** `8d53261b6d7ea4c39ed0bbb6676045fff3ed3624`, `b06764984a68c50f34a962d41788625e91a4ebbf`
 **Public release:** not authorized.
 
 This replaces the prior Batch 773 status with the exact-SHA evidence from Batch
@@ -63,6 +63,13 @@ for each case.
 | P2 `SOURCE_TRACEABILITY` / entity `SOURCE_TRACEABILITY` | Semantic-fit/scope uncertainty remains in editorial review; hard source defects=0 and readiness failures=0. Doctor marks it `EDITORIAL_OR_REVIEW`, `release_blocking=false`, `POST_RELEASE`. | Keep conservative review queue. No provenance or source approvals are fabricated. Editorial/academic owner reviews only where decision changes learner-facing claims. |
 | P3 `CONTENT` / `evidence-exhausted-and-thin-leaves` | Thinness signals guide portfolio planning; not a runtime or release blocker. | No automatic correction. Consider later evidence-backed content expansion only with qualified review. |
 | P3 `FEATURE` / `architecture-visual-backlog` | Future visual question capability is nonblocking and has no confirmed product failure in the current journeys. | Defer; do not add speculative visual features in the final batches. |
+
+The remote exact-SHA Doctor artifact's generic Source Traceability reason said
+hard defects block release even though its evidence reported zero hard defects
+and zero source-readiness failures. Local release-reporting commit `b067649`
+now describes the observed review-only case as nonblocking. It preserves the
+P2 classification, domain status, and release thresholds; verify the updated
+wording in the local Full Doctor evidence for the final local SHA.
 
 ## External operator inputs and existing instructions
 
