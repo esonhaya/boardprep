@@ -1,0 +1,26 @@
+BATCH=774 storage cleanup manifest
+
+Scope: five exact, stale test-fixture directories under Termux usr/tmp; no wildcard deletion.
+Verification: each root is owner-owned, mode 0700, older than 7 days, outside registered worktrees, and has no symlinks. Process inventory showed no PHP/test processes. Fixture creators and their normal cleanup routines were inspected.
+Academic data handling: static inputs in the fixtures were byte-for-byte equal to current repository storage. Those repository files were retained. Non-copy changes were limited to test-generated synthetic learner/account/draft/attempt/session data and a concurrency barrier. No canonical academic record, source document, report, acceptance evidence, Git object, stash, worktree, archive, or configuration was deleted.
+Reproducibility: tools/Tests/ExamDraftPrototypeTest.php creates the four exam-draft prototype roots from five static storage files and synthetic test records; its explicit examDraftRemoveFixture() removes this exact prefix. tools/Tests/LearnerWriteConcurrencyTest.php creates the batch723 root through StaticStorageFixture::create(), writes only its synthetic concurrency account/state, and registers prefix-guarded shutdown cleanup.
+
+DELETION_MANIFEST:
+PATH=/data/data/com.termux/files/usr/tmp/boardprep-batch723-learner-write-concurrency-09a8dded3852 BYTES=96583415 FILES=115 AGE_DAYS=36.5 CLASSIFICATION=reproducible stale generated test fixture; canonical source copies retained
+  CONTENT_CLASS=byte-identical copy of canonical static storage; source retained BYTES=96582501
+  CONTENT_CLASS=synthetic concurrency-test output/lock created by LearnerWriteConcurrencyTest.php BYTES=660
+  CONTENT_CLASS=synthetic learner-state output written by batch723 concurrency test BYTES=254
+PATH=/data/data/com.termux/files/usr/tmp/boardprep-exam-draft-prototype-97a60485a835c3dc22a81c1c BYTES=34259514 FILES=17 AGE_DAYS=33.6 CLASSIFICATION=reproducible stale generated test fixture; canonical source copies retained
+  CONTENT_CLASS=byte-identical copy of canonical static storage; source retained BYTES=34253487
+  CONTENT_CLASS=synthetic account/exam/session/SQLite output created by ExamDraftPrototypeTest.php BYTES=6027
+PATH=/data/data/com.termux/files/usr/tmp/boardprep-exam-draft-prototype-a2ce6260ef29cbc7bc5470ce BYTES=34259119 FILES=10 AGE_DAYS=32.8 CLASSIFICATION=reproducible stale generated test fixture; canonical source copies retained
+  CONTENT_CLASS=byte-identical copy of canonical static storage; source retained BYTES=34253487
+  CONTENT_CLASS=synthetic account/exam/session/SQLite output created by ExamDraftPrototypeTest.php BYTES=5632
+PATH=/data/data/com.termux/files/usr/tmp/boardprep-exam-draft-prototype-e998d4b1907483392bc01506 BYTES=34279513 FILES=14 AGE_DAYS=33.6 CLASSIFICATION=reproducible stale generated test fixture; canonical source copies retained
+  CONTENT_CLASS=byte-identical copy of canonical static storage; source retained BYTES=34253487
+  CONTENT_CLASS=synthetic account/exam/session/SQLite output created by ExamDraftPrototypeTest.php BYTES=26026
+PATH=/data/data/com.termux/files/usr/tmp/boardprep-exam-draft-prototype-feeae0d2f3fc55246b06f17c BYTES=34261985 FILES=13 AGE_DAYS=32.8 CLASSIFICATION=reproducible stale generated test fixture; canonical source copies retained
+  CONTENT_CLASS=byte-identical copy of canonical static storage; source retained BYTES=34253487
+  CONTENT_CLASS=synthetic account/exam/session/SQLite output created by ExamDraftPrototypeTest.php BYTES=8498
+
+Deletion method: exact allowlisted paths only, guarded again immediately before removal.
