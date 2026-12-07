@@ -9,6 +9,18 @@ use RuntimeException;
 final class AcceptanceScenarioCatalog
 {
     private const EXPECTED_CASES = 12;
+    private const CHECKLIST_COLUMNS = [
+        'CASE',
+        'START / PRECONDITION',
+        'HUMAN ACTION',
+        'AUTOMATED COVERAGE',
+        'AUTOMATED_STATUS',
+        'HUMAN PASS EXPECTED',
+        'FAIL SIGNAL',
+        'TESTER_ALIAS',
+        'TEST_DATE_UTC',
+        'HUMAN_STATUS',
+    ];
 
     /** @return list<array<string,mixed>> */
     public static function all(?string $root = null): array
@@ -23,18 +35,43 @@ final class AcceptanceScenarioCatalog
         $guidance = require $guidancePath;
         $markdown = (string) file_get_contents($markdownPath);
         $cases = [];
+        $inCanonicalChecklist = false;
+        $checklistHeaderValidated = false;
         foreach (preg_split('/\R/', $markdown) ?: [] as $line) {
             $line = trim($line);
-            if (!str_starts_with($line, '| MVP-')) {
+            if ($line === '## Canonical MVP acceptance checklist') {
+                $inCanonicalChecklist = true;
                 continue;
             }
+
+            if (!$inCanonicalChecklist) continue;
+            if ($line === '') {
+                if ($cases !== []) break;
+                continue;
+            }
+            if (!str_starts_with($line, '|')) {
+                if ($cases !== []) break;
+                continue;
+            }
+
             $cells = array_map(
                 self::plainText(...),
                 explode('|', trim($line, '|'))
             );
-            if (count($cells) !== 8 || preg_match('/^MVP-(\d{2})$/', $cells[0], $match) !== 1) {
+
+            if (!$checklistHeaderValidated) {
+                if ($cells === self::CHECKLIST_COLUMNS) {
+                    $checklistHeaderValidated = true;
+                }
                 continue;
             }
+
+            if (!str_starts_with($line, '| MVP-')) continue;
+            if (count($cells) !== count(self::CHECKLIST_COLUMNS)
+                || preg_match('/^MVP-(\d{2})$/', $cells[0], $match) !== 1) {
+                throw new RuntimeException('A canonical MVP acceptance row does not match the checklist schema.');
+            }
+
             $caseId = $cells[0];
             $caseGuidance = $guidance[$caseId] ?? null;
             if (!is_array($caseGuidance)

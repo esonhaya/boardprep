@@ -80,6 +80,9 @@ try {
     $expectedIds = array_map(static fn(int $number): string => sprintf('MVP-%02d', $number), range(1, 12));
     $assert(array_column($scenarios, 'case_id') === $expectedIds, 'The acceptance guide did not load all canonical MVP scenarios in order.');
     foreach ($scenarios as $scenario) {
+        foreach (['start', 'actions', 'automated_coverage', 'success', 'watch_for'] as $requiredField) {
+            $assert(trim((string) ($scenario[$requiredField] ?? '')) !== '', 'A canonical acceptance case is missing ' . $requiredField . '.');
+        }
         $assert($scenario['routes'] !== [], 'A canonical case has no real learner entry route.');
         foreach ($scenario['routes'] as $route) {
             $assert(str_starts_with($route['path'], '/') && !str_starts_with($route['path'], '//'), 'A guided route can navigate outside the application.');
