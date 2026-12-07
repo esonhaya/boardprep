@@ -22,8 +22,36 @@ DoctorContext::setSnapshot($snapshot);
 $composerMetadata = ComposerDependencyMetadata::load(dirname(__DIR__, 2));
 $assert($composerMetadata->isValid(), 'lock-matched Composer runtime metadata is valid: ' . implode('; ', $composerMetadata->errors()));
 $assert($composerMetadata->resolution('League\\OAuth2\\Client\\Provider\\GenericProvider') === 'RESOLVED', 'a lock-matched Composer PSR-4 class resolves from its installed package');
+$composerResolution = $composerMetadata->resolveReferencedTypes($snapshot->files);
+$assert(in_array('League\\OAuth2\\Client\\Provider\\GenericProvider', $composerResolution['resolved_types'], true), 'the OAuth provider constructor parent is among lock-verified runtime references');
 $assert($composerMetadata->resolution('League\\OAuth2\\Client\\Provider\\MissingProvider') === 'MISSING_AUTOLOAD_TARGET', 'a nonexistent class in an installed dependency namespace remains missing');
 $assert($composerMetadata->resolution('App\\Services\\Accounts\\MissingApplicationClass') === 'UNMAPPED', 'an unresolved internal class is not treated as a Composer dependency');
+$oauthClientPath = dirname(__DIR__, 2) . '/app/Services/Accounts/SocialOAuthClient.php';
+$oauthProviderPath = dirname(__DIR__, 2) . '/app/Services/Accounts/GoogleOAuthProvider.php';
+$oauthClientLines = file($oauthClientPath, FILE_IGNORE_NEW_LINES);
+$providerConstructionLines = [];
+foreach ($oauthClientLines ?: [] as $lineNumber => $sourceLine) {
+    if (str_contains($sourceLine, 'new GoogleOAuthProvider(')) $providerConstructionLines[] = $lineNumber + 1;
+}
+$assert(count($providerConstructionLines) === 1, 'the OAuth client has one source call to its Google provider subclass');
+$inheritedConstructorIssue = [
+    'file' => $oauthClientPath,
+    'line' => $providerConstructionLines[0],
+    'message' => 'App\\Services\\Accounts\\GoogleOAuthProvider::__construct() does not exist',
+];
+$googleProviderSymbol = 'App\\Services\\Accounts\\GoogleOAuthProvider';
+$verifiedConstructorClassification = DependencyFindingClassifier::classify(
+    $inheritedConstructorIssue,
+    [$googleProviderSymbol => ['file' => $oauthProviderPath]],
+    $composerResolution['resolved_types']
+);
+$assert(($verifiedConstructorClassification['classification'] ?? '') === 'FIXED_ANALYZER', 'a constructor inherited from a lock-verified Composer parent is classified from reflection and exact source');
+$unverifiedConstructorClassification = DependencyFindingClassifier::classify(
+    $inheritedConstructorIssue,
+    [$googleProviderSymbol => ['file' => $oauthProviderPath]],
+    []
+);
+$assert($unverifiedConstructorClassification === null, 'an inherited constructor is not excused when its declaring Composer class is unverified');
 $dependency = (new DependencyConsistencyCheck())->run();
 $signature = (new CallSignatureCheck())->run();
 $assert($dependency->status === 'PASS', 'dependency findings have no unresolved entries');

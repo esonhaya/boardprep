@@ -41,7 +41,11 @@ final class DependencyConsistencyCheck implements CheckInterface
         $classified = ['FIXED_ANALYZER' => 0, 'JUSTIFIED_DYNAMIC' => 0];
         $examples = ['FIXED_ANALYZER' => [], 'JUSTIFIED_DYNAMIC' => []];
         foreach ($issues as $issue) {
-            $classification = DependencyFindingClassifier::classify($issue, $result['symbols']);
+            $classification = DependencyFindingClassifier::classify(
+                $issue,
+                $result['symbols'],
+                $resolvedComposerTypes
+            );
             if ($classification === null) {
                 $unresolved[] = $issue;
                 continue;

@@ -11,7 +11,7 @@ namespace Tools\Doctor\Project\BoardPrep\Checks;
 final class DependencyFindingClassifier
 {
     /** @return array{classification:string,evidence:string}|null */
-    public static function classify(array $issue, array $symbols): ?array
+    public static function classify(array $issue, array $symbols, array $resolvedComposerTypes = []): ?array
     {
         $file = (string) ($issue['file'] ?? '');
         $line = (int) ($issue['line'] ?? 0);
@@ -23,6 +23,25 @@ final class DependencyFindingClassifier
         $source = file_get_contents($file);
         if ($source === false) {
             return null;
+        }
+
+        if (self::isInheritedComposerConstructorFinding(
+            $message,
+            $source,
+            $line,
+            $symbols,
+            $resolvedComposerTypes
+        )) {
+            preg_match('/\\A([\\\\A-Za-z_][\\\\A-Za-z0-9_]*)::__construct\\(\\) does not exist\\z/', $message, $match);
+            $target = ltrim((string) ($match[1] ?? ''), '\\');
+            $declaringClass = (new \ReflectionClass($target))->getConstructor()?->getDeclaringClass()->getName();
+            return [
+                'classification' => 'FIXED_ANALYZER',
+                'evidence' => sprintf(
+                    'The source call inherits __construct() from lock-verified Composer runtime class %s, as confirmed by PHP reflection.',
+                    (string) $declaringClass
+                ),
+            ];
         }
 
         if (str_contains($message, 'is an instance method, not static')) {
@@ -294,6 +313,83 @@ final class DependencyFindingClassifier
     private static function lineText(string $source, int $line): string
     {
         return (string) (explode("\n", $source)[$line - 1] ?? '');
+    }
+
+    /**
+     * The shared scanner only sees project declarations. PHP constructors
+     * are inherited, so an application subclass of a lock-verified Composer
+     * provider can be incorrectly reported as missing __construct(). Accept
+     * only a source call whose reflected declaring class is in the exact set
+     * resolved from installed, locked runtime package metadata.
+     */
+    private static function isInheritedComposerConstructorFinding(
+        string $message,
+        string $source,
+        int $line,
+        array $symbols,
+        array $resolvedComposerTypes
+    ): bool {
+        if (preg_match('/\\A([\\\\A-Za-z_][\\\\A-Za-z0-9_]*)::__construct\\(\\) does not exist\\z/', $message, $match) !== 1) {
+            return false;
+        }
+        $target = ltrim($match[1], '\\');
+        if (!isset($symbols[$target]) || !class_exists($target)) {
+            return false;
+        }
+
+        $symbolFile = realpath((string) ($symbols[$target]['file'] ?? ''));
+        $reflection = new \ReflectionClass($target);
+        $reflectedFile = $reflection->getFileName();
+        if ($symbolFile === false || !is_string($reflectedFile)
+            || realpath($reflectedFile) !== $symbolFile) {
+            return false;
+        }
+
+        $constructor = $reflection->getConstructor();
+        if ($constructor === null) {
+            return false;
+        }
+        $declaringClass = $constructor->getDeclaringClass()->getName();
+        if (strcasecmp($declaringClass, $target) === 0
+            || !in_array($declaringClass, $resolvedComposerTypes, true)) {
+            return false;
+        }
+
+        $namespace = \Tools\Doctor\Scanners\Support\StaticContractScanner::namespace($source);
+        $imports = \Tools\Doctor\Scanners\Support\StaticContractScanner::imports($source);
+        $tokens = token_get_all($source);
+        foreach ($tokens as $index => $token) {
+            if (!is_array($token) || $token[0] !== T_NEW || (int) $token[2] !== $line) {
+                continue;
+            }
+            $nameIndex = self::nextMeaningful($tokens, $index + 1);
+            if ($nameIndex === null) continue;
+            $nameToken = $tokens[$nameIndex];
+            if (!is_array($nameToken) || !in_array($nameToken[0], array_filter([
+                T_STRING,
+                defined('T_NAME_QUALIFIED') ? T_NAME_QUALIFIED : null,
+                defined('T_NAME_FULLY_QUALIFIED') ? T_NAME_FULLY_QUALIFIED : null,
+                defined('T_NAME_RELATIVE') ? T_NAME_RELATIVE : null,
+            ], static fn ($value): bool => $value !== null), true)) {
+                continue;
+            }
+            $name = $nameToken[1];
+            if (str_starts_with($name, '\\')) {
+                $resolvedName = ltrim($name, '\\');
+            } elseif (str_starts_with($name, 'namespace\\')) {
+                $resolvedName = trim($namespace . '\\' . substr($name, 10), '\\');
+            } else {
+                $parts = explode('\\', $name, 2);
+                $alias = strtolower($parts[0]);
+                if (isset($imports[$alias])) {
+                    $resolvedName = trim($imports[$alias] . (isset($parts[1]) ? '\\' . $parts[1] : ''), '\\');
+                } else {
+                    $resolvedName = trim($namespace . '\\' . $name, '\\');
+                }
+            }
+            if (strcasecmp($resolvedName, $target) === 0) return true;
+        }
+        return false;
     }
 
     /** @param array<string, string> $imports */
