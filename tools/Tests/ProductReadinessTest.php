@@ -36,6 +36,20 @@ $assert(($report['critical_capability_checks']['unsupported_exam_mode_claim_disc
 $assert(($report['critical_capability_checks']['exam_simulation_timer_review_and_expiry_regression'] ?? false) === true, 'Timed exam simulation and review regression coverage were not recognized.');
 $assert(($report['account_preview']['routes_nonproduction_only'] ?? false) === true, 'Account routes were not verified as nonproduction-only.');
 $assert(($report['account_preview']['feature_gate_default_off_and_production_closed'] ?? false) === true, 'Public account routes do not fail closed by default and in production.');
+$assert(($report['account_preview']['route_inventory_verified'] ?? false) === true
+    && ($report['account_preview']['registered_route_count'] ?? null) === 34
+    && ($report['account_preview']['feature_route_count'] ?? null) === 32,
+    'The complete account route inventory does not match the explicitly classified source routes.');
+$assert(($report['account_preview']['production_compliance_routes_verified'] ?? false) === true
+    && ($report['account_preview']['production_compliance_route_count'] ?? null) === 2
+    && ($report['account_preview']['production_compliance_routes'] ?? null) === [
+        'POST /account/social/facebook/deauthorize',
+        'POST /account/social/facebook/data-deletion',
+    ],
+    'The two production-required Facebook compliance callbacks were not preserved as explicit route-specific exceptions.');
+$assert(($report['account_preview']['social_provider_defaults_disabled'] ?? false) === true
+    && ($report['account_preview']['social_configuration_fails_closed_behind_account_gate'] ?? false) === true,
+    'Social providers must remain independently disabled by default and behind the production account gate.');
 $assert(($report['account_preview']['public_accounts_enabled'] ?? true) === false, 'Product Readiness must not infer public account readiness from local tests.');
 $assert(($report['critical_capability_checks']['account_security_and_http_test_coverage_registered'] ?? false) === true, 'Account security regression coverage was not inventoried.');
 $accountEnablement = array_values(array_filter(

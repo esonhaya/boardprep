@@ -85,9 +85,16 @@ ${APP_ORIGIN}/account/social/facebook/data-deletion
 ```
 
 The first two paths are OAuth callbacks. The last two are Meta server callbacks
-and accept signed requests; they remain distinct from the login routes. Use the
-same exact HTTPS origin in the application environment and each provider
-dashboard. Do not add a trailing path, broad wildcard, or extra redirect URI.
+and accept signed requests; they remain distinct from the login routes. The
+production route inventory intentionally keeps only these two Facebook
+deauthorization/data-deletion endpoints available under `/account`. The other
+32 account, recovery, linking, and social login routes remain behind the
+default-off nonproduction account gate, even when account or provider flags are
+set to `true`. The Meta callbacks require the server-side Facebook app ID and
+secret plus a valid signed request; their registration does not activate public
+accounts or social sign-in. Use the same exact HTTPS origin in the application
+environment and each provider dashboard. Do not add a trailing path, broad
+wildcard, or extra redirect URI.
 
 Google setup is an owner task in Google Cloud Console: create a Web application
 OAuth client; configure its authorized JavaScript origin and the exact callback

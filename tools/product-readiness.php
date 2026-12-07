@@ -211,14 +211,75 @@ $accountRoutes = array_values(array_filter(
     $routes,
     static fn(array $route): bool => str_starts_with((string) ($route['path'] ?? ''), '/account')
 ));
+$expectedAccountFeatureRouteKeys = [
+    'GET /account',
+    'GET /account/register', 'POST /account/register',
+    'GET /account/login', 'POST /account/login', 'POST /account/logout',
+    'GET /account/profile', 'GET /account/security',
+    'POST /account/password', 'POST /account/recovery-codes',
+    'GET /account/recover', 'POST /account/recover',
+    'POST /account/export', 'POST /account/deletion-request',
+    'GET /account/social/google/start', 'GET /account/social/facebook/start',
+    'GET /account/social/google/callback', 'GET /account/social/facebook/callback',
+    'POST /account/social/google/link', 'POST /account/social/facebook/link',
+    'POST /account/social/google/enroll-password', 'POST /account/social/facebook/enroll-password',
+    'POST /account/social/google/confirm-delete', 'POST /account/social/facebook/confirm-delete',
+    'POST /account/social/google/confirm-export', 'POST /account/social/facebook/confirm-export',
+    'POST /account/social/google/confirm-unlink', 'POST /account/social/facebook/confirm-unlink',
+    'POST /account/social/google/confirm-recovery', 'POST /account/social/facebook/confirm-recovery',
+    'POST /account/social/unlink', 'POST /account/password/enroll',
+];
+$facebookComplianceRouteKeys = [
+    'POST /account/social/facebook/deauthorize',
+    'POST /account/social/facebook/data-deletion',
+];
+$actualAccountRouteKeys = array_map(
+    static fn(array $route): string => (string) ($route['method'] ?? '') . ' ' . (string) ($route['path'] ?? ''),
+    $accountRoutes
+);
+$expectedAccountRouteKeys = array_merge($expectedAccountFeatureRouteKeys, $facebookComplianceRouteKeys);
+$sortedActualAccountRouteKeys = $actualAccountRouteKeys;
+$sortedExpectedAccountRouteKeys = $expectedAccountRouteKeys;
+sort($sortedActualAccountRouteKeys, SORT_STRING);
+sort($sortedExpectedAccountRouteKeys, SORT_STRING);
+$accountRouteInventoryVerified = count($actualAccountRouteKeys) === count(array_unique($actualAccountRouteKeys))
+    && $sortedActualAccountRouteKeys === $sortedExpectedAccountRouteKeys;
+$accountFeatureRoutes = array_values(array_filter(
+    $accountRoutes,
+    static fn(array $route): bool => !in_array(
+        (string) ($route['method'] ?? '') . ' ' . (string) ($route['path'] ?? ''),
+        $facebookComplianceRouteKeys,
+        true
+    )
+));
+$facebookComplianceRoutes = array_values(array_filter(
+    $accountRoutes,
+    static fn(array $route): bool => in_array(
+        (string) ($route['method'] ?? '') . ' ' . (string) ($route['path'] ?? ''),
+        $facebookComplianceRouteKeys,
+        true
+    )
+));
 $accountGateSource = (string) @file_get_contents($root . '/app/Services/Accounts/AccountFeatureGate.php');
 $exampleEnvironment = (string) @file_get_contents($root . '/.env.example');
-$accountRoutesNonproductionOnly = count($accountRoutes) === 14
-    && count(array_filter($accountRoutes, static fn(array $route): bool => ($route['access'] ?? '') === 'NON_PRODUCTION_ONLY')) === count($accountRoutes)
+$accountRoutesNonproductionOnly = $accountRouteInventoryVerified
+    && count($accountFeatureRoutes) === count($expectedAccountFeatureRouteKeys)
+    && count(array_filter($accountFeatureRoutes, static fn(array $route): bool => ($route['access'] ?? '') === 'NON_PRODUCTION_ONLY')) === count($expectedAccountFeatureRouteKeys)
     && str_contains($routeSource, 'if (AccountFeatureGate::enabled())');
+$facebookComplianceRoutesRemainProduction = count($facebookComplianceRoutes) === count($facebookComplianceRouteKeys)
+    && count(array_filter($facebookComplianceRoutes, static fn(array $route): bool => ($route['access'] ?? '') === 'PRODUCTION')) === count($facebookComplianceRouteKeys);
 $accountFeatureGateDefaultOff = str_contains($accountGateSource, "App::config('environment', 'production') === 'production'")
     && str_contains($accountGateSource, "BOARDPREP_ACCOUNTS_ENABLED', 'false'")
     && str_contains($exampleEnvironment, 'BOARDPREP_ACCOUNTS_ENABLED=false');
+$socialConfigurationSource = (string) @file_get_contents($root . '/app/Services/Accounts/SocialAuthConfiguration.php');
+$socialConfigSource = (string) @file_get_contents($root . '/config/app.php');
+$socialProviderDefaultsDisabled = str_contains($socialConfigSource, "BOARDPREP_GOOGLE_LOGIN_ENABLED', 'false'")
+    && str_contains($socialConfigSource, "BOARDPREP_FACEBOOK_LOGIN_ENABLED', 'false'");
+$socialConfigurationFailsClosed = str_contains($socialConfigurationSource, 'if (!AccountFeatureGate::enabled()')
+    && str_contains($socialConfigurationSource, '!class_exists(GenericProvider::class)')
+    && str_contains($socialConfigurationSource, '!class_exists(JWT::class)')
+    && str_contains($socialConfigurationSource, '$clientId ===')
+    && str_contains($socialConfigurationSource, '$clientSecret ===');
 $accountSecurityTestsRegistered = is_file($root . '/tools/Tests/AccountSecurityTest.php')
     && is_file($root . '/tools/Tests/AccountHttpTest.php')
     && is_file($root . '/tests/browser/accounts/account-auth.spec.cjs');
@@ -497,6 +558,13 @@ $report = [
         'routes_nonproduction_only' => $accountRoutesNonproductionOnly,
         'feature_gate_default_off_and_production_closed' => $accountFeatureGateDefaultOff,
         'registered_route_count' => count($accountRoutes),
+        'feature_route_count' => count($accountFeatureRoutes),
+        'route_inventory_verified' => $accountRouteInventoryVerified,
+        'production_compliance_routes_verified' => $facebookComplianceRoutesRemainProduction,
+        'production_compliance_route_count' => count($facebookComplianceRoutes),
+        'production_compliance_routes' => array_values($facebookComplianceRouteKeys),
+        'social_provider_defaults_disabled' => $socialProviderDefaultsDisabled,
+        'social_configuration_fails_closed_behind_account_gate' => $socialConfigurationFailsClosed,
         'public_accounts_enabled' => false,
         'public_enablement_blocker' => 'BP692-CAP-001',
     ],

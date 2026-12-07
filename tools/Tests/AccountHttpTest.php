@@ -186,8 +186,56 @@ accountHttpAssert(is_array($tombstone) && ($tombstone['status'] ?? null) === 'de
 
 putenv('APP_ENV=production');
 $_ENV['APP_ENV'] = 'production';
-$productionRoute = $http->request('GET', '/account/register');
-accountHttpAssert($productionRoute['status'] === 404, 'Account registration route was exposed in production.');
+$productionGatedRoutes = [
+    ['GET', '/account'],
+    ['GET', '/account/register'],
+    ['POST', '/account/login'],
+    ['GET', '/account/recover'],
+    ['POST', '/account/recover'],
+    ['POST', '/account/password'],
+    ['POST', '/account/recovery-codes'],
+    ['POST', '/account/deletion-request'],
+    ['GET', '/account/social/google/start'],
+    ['GET', '/account/social/google/callback'],
+    ['GET', '/account/social/facebook/start'],
+    ['GET', '/account/social/facebook/callback'],
+    ['POST', '/account/social/google/link'],
+    ['POST', '/account/social/facebook/link'],
+    ['POST', '/account/social/unlink'],
+];
+foreach ([
+    ['disabled', 'false', 'false', 'false'],
+    ['enabled', 'true', 'true', 'true'],
+] as [$label, $accountFlag, $googleFlag, $facebookFlag]) {
+    foreach ([
+        'BOARDPREP_ACCOUNTS_ENABLED' => $accountFlag,
+        'BOARDPREP_GOOGLE_LOGIN_ENABLED' => $googleFlag,
+        'BOARDPREP_GOOGLE_CLIENT_ID' => 'synthetic-google-client',
+        'BOARDPREP_GOOGLE_CLIENT_SECRET' => 'synthetic-google-secret',
+        'BOARDPREP_FACEBOOK_LOGIN_ENABLED' => $facebookFlag,
+        'BOARDPREP_FACEBOOK_APP_ID' => '1234567890',
+        'BOARDPREP_FACEBOOK_APP_SECRET' => 'synthetic-facebook-secret',
+        'APP_ORIGIN' => 'https://account-http.example.test',
+    ] as $key => $value) {
+        putenv($key . '=' . $value);
+        $_ENV[$key] = $value;
+    }
+    foreach ($productionGatedRoutes as [$method, $path]) {
+        $response = $http->request($method, $path);
+        accountHttpAssert($response['status'] === 404,
+            "Production {$label} flags exposed gated route {$method} {$path}.");
+    }
+
+    foreach ([
+        '/account/social/facebook/deauthorize',
+        '/account/social/facebook/data-deletion',
+    ] as $callbackPath) {
+        $callback = $http->request('POST', $callbackPath, [], ['signed_request' => 'invalid-synthetic-signature']);
+        accountHttpAssert($callback['status'] === 503
+            && str_contains($callback['output'], 'could not be completed'),
+            "The production Facebook compliance exception {$callbackPath} did not remain registered and fail closed on an invalid signature.");
+    }
+}
 putenv('APP_ENV=testing');
 $_ENV['APP_ENV'] = 'testing';
 putenv('BOARDPREP_ACCOUNTS_ENABLED=false');
@@ -195,4 +243,5 @@ $_ENV['BOARDPREP_ACCOUNTS_ENABLED'] = 'false';
 $disabledPreview = $http->request('GET', '/account/register');
 accountHttpAssert($disabledPreview['status'] === 404, 'The nonproduction account route ignored its explicit default-off flag.');
 
-echo "[PASS] Account registration/login/recovery/deletion HTTP routes enforce CSRF, hide duplicate-user status, explain deletion limits, preserve anonymous records, and keep production routes absent.\n";
+echo "[PASS] Account registration/login/recovery/deletion HTTP routes enforce CSRF, hide duplicate-user status, explain deletion limits, preserve anonymous records, and keep gated production routes absent.\n";
+echo "[PASS] Fifteen direct account/social initiation, callback, linking, recovery, and management requests stay 404 in production with flags off and on; signed Facebook compliance routes remain registered and reject invalid signatures.\n";
