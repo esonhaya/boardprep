@@ -99,9 +99,11 @@ final class AccountRestoreService
             $createdDirectories[] = $accountDirectory;
 
             $username = (string) $payload['account']['username'];
+            $restoredAccount = $payload['account'];
+            $restoredAccount['social_identities'] = array_values((array) ($restoredAccount['social_identities'] ?? []));
             self::writeJson($accountDirectory . DIRECTORY_SEPARATOR . 'accounts.json', [
                 'schema_version' => 1,
-                'accounts' => [$username => $payload['account']],
+                'accounts' => [$username => $restoredAccount],
                 'rate_limits' => [],
             ], $createdFiles);
             $this->interruptAfter('credential_profile');
@@ -157,7 +159,7 @@ final class AccountRestoreService
     {
         if (array_diff(['payload_schema_version', 'manifest', 'account', 'collections'], array_keys($payload)) !== []
             || count($payload) !== 4
-            || ($payload['payload_schema_version'] ?? null) !== 1
+            || !in_array(($payload['payload_schema_version'] ?? null), [1, 2], true)
             || !is_array($payload['manifest'] ?? null)
             || !is_array($payload['account'] ?? null)
             || !is_array($payload['collections'] ?? null)) {
@@ -180,14 +182,18 @@ final class AccountRestoreService
                     : ($collectionNames === $previousLatestNames ? $previousLatestNames
                     : ($collectionNames === $previousCurrentWithCalendarNames ? $previousCurrentWithCalendarNames
                         : ($collectionNames === $currentNames ? $currentNames : []))));
+        $payloadVersion = (int) $payload['payload_schema_version'];
+        $manifestVersion = $payloadVersion === 1 ? 'boardprep-account-backup-payload-v1' : 'boardprep-account-backup-payload-v2';
         $expectedNames = [...$payloadNames, 'credential_profile'];
-        if (($manifest['format'] ?? null) !== 'boardprep-account-backup-payload-v1'
+        $expectedSchemas = array_fill_keys($expectedNames, 1);
+        $expectedSchemas['credential_profile'] = $payloadVersion;
+        if (($manifest['format'] ?? null) !== $manifestVersion
             || !is_string($manifest['created_at'] ?? null)
             || ($manifest['included_collections'] ?? null) !== $expectedNames
             || !is_array($manifest['record_counts'] ?? null)
             || !is_array($manifest['collection_schema_versions'] ?? null)
             || $payloadNames === []
-            || $manifest['collection_schema_versions'] !== array_fill_keys($expectedNames, 1)) {
+            || $manifest['collection_schema_versions'] !== $expectedSchemas) {
             throw new RuntimeException('RESTORE_SCHEMA_UNSUPPORTED: encrypted backup manifest is incomplete or unsupported.');
         }
         $account = $payload['account'];
@@ -195,18 +201,43 @@ final class AccountRestoreService
             'account_id', 'learner_id', 'username', 'password_hash', 'created_at', 'updated_at',
             'auth_version', 'status', 'preferences', 'recovery_code_hashes',
         ];
+        if ($payloadVersion === 2) $expectedAccountFields[] = 'social_identities';
+        $passwordHash = $account['password_hash'] ?? null;
+        $socialIdentities = $payloadVersion === 2 ? ($account['social_identities'] ?? null) : [];
+        $validPasswordHash = is_string($passwordHash)
+            && (password_get_info($passwordHash)['algoName'] ?? 'unknown') !== 'unknown';
+        $validSocialIdentities = is_array($socialIdentities)
+            && array_is_list($socialIdentities)
+            && count($socialIdentities) <= 2;
+        $seenProviders = [];
+        if ($validSocialIdentities) {
+            foreach ($socialIdentities as $identity) {
+                if (!is_array($identity)
+                    || array_diff(array_keys($identity), ['provider', 'subject', 'linked_at']) !== []
+                    || !in_array($identity['provider'] ?? null, ['google', 'facebook'], true)
+                    || !is_string($identity['subject'] ?? null)
+                    || preg_match('/\A[A-Za-z0-9._:-]{1,255}\z/', $identity['subject']) !== 1
+                    || !is_string($identity['linked_at'] ?? null)
+                    || strtotime($identity['linked_at']) === false
+                    || isset($seenProviders[$identity['provider']])) {
+                    $validSocialIdentities = false;
+                    break;
+                }
+                $seenProviders[$identity['provider']] = true;
+            }
+        }
         if (array_diff($expectedAccountFields, array_keys($account)) !== []
             || count($account) !== count($expectedAccountFields)
             || preg_match('/\Aaccount-[a-f0-9]{32}\z/', (string) ($account['account_id'] ?? '')) !== 1
             || preg_match('/\Aaccount-learner-[a-f0-9]{32}\z/', (string) ($account['learner_id'] ?? '')) !== 1
             || AccountService::normalizeUsername((string) ($account['username'] ?? '')) !== ($account['username'] ?? null)
-            || !is_string($account['password_hash'] ?? null)
-            || (password_get_info((string) ($account['password_hash'] ?? ''))['algoName'] ?? 'unknown') === 'unknown'
+            || (!$validPasswordHash && !($payloadVersion === 2 && $passwordHash === null && $validSocialIdentities && $socialIdentities !== []))
             || ($account['status'] ?? null) !== 'active'
             || !is_int($account['auth_version'] ?? null)
             || $account['auth_version'] < 1
             || !is_array($account['preferences'] ?? null)
             || !is_array($account['recovery_code_hashes'] ?? null)
+            || ($payloadVersion === 2 && !$validSocialIdentities)
             || count($account['recovery_code_hashes']) > 8) {
             throw new RuntimeException('RESTORE_CREDENTIAL_INVALID: account credentials or profile failed validation.');
         }

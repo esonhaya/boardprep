@@ -183,6 +183,15 @@ final class AccountSessionService
             'status' => (string) ($account['status'] ?? 'active'),
             'preferences' => is_array($account['preferences'] ?? null) ? $account['preferences'] : [],
             'deletion_requested_at' => $account['deletion_requested_at'] ?? null,
+            'has_password' => is_string($account['password_hash'] ?? null) && $account['password_hash'] !== '',
+            'recovery_code_count' => count((array) ($account['recovery_code_hashes'] ?? [])),
+            'social_identities' => array_values(array_map(
+                static fn(array $identity): array => [
+                    'provider' => (string) ($identity['provider'] ?? ''),
+                    'linked_at' => (string) ($identity['linked_at'] ?? ''),
+                ],
+                array_values(array_filter((array) ($account['social_identities'] ?? []), 'is_array'))
+            )),
         ];
     }
 

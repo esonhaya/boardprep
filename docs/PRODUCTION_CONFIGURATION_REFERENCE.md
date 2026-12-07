@@ -21,9 +21,10 @@ remain unselected; examples below are placeholders or safe defaults.
   exposing traces. Review errors only in a provider-controlled private log.
 - Application timezone defaults to `UTC`. Set a valid IANA identifier only
   when the owner has selected one.
-- There is no `APP_ORIGIN` or trusted-proxy environment setting. The canonical
-  HTTPS origin is established by the chosen domain and web-server/proxy
-  configuration and must be checked against the live host.
+- `APP_ORIGIN` is required only for social authentication and Facebook data
+  callbacks. It must be the exact origin (scheme, host, optional port only),
+  with no path, query, or fragment. Production requires HTTPS. The application
+  does not infer it from an untrusted request host or proxy header.
 
 ## Environment inputs
 
@@ -43,6 +44,13 @@ locations in tracked files or reports.
 | `DB_SQLITE_PATH` | Required only for SQLite; example `/private/boardprep/runtime/boardprep.sqlite` | Defaults to `storage/runtime/boardprep.sqlite`. SQLite initialization requires `pdo_sqlite` and a writable parent directory; Doctor preflight checks the configured path. | Operator |
 | `APP_PUBLIC_PATH` | Optional CLI preflight override; example `/home/site/public_html` | Has no application runtime effect. Supply the actual filesystem document root when it differs from the package's `public/` path so preflight can verify isolation. | Operator |
 | `BOARDPREP_ACCOUNTS_ENABLED` | Optional nonproduction preview gate; `false` | Defaults to `false`. Production account routes are not registered even if this is set. Do not enable public registration through this flag. | Operator; public account scope requires separate owner/release approval |
+| `APP_ORIGIN` | Owner-selected exact HTTPS origin; unset by default | Required for provider callback URLs and Meta data callbacks. Nonproduction loopback may use HTTP; other HTTP origins and origins with paths fail closed. Do not derive it from `Host` or forwarded headers. | Owner selects; operator sets |
+| `BOARDPREP_GOOGLE_LOGIN_ENABLED` | `false` | Defaults to `false`. Google sign-in is hidden unless this is `true`, the existing nonproduction account gate is enabled, the OAuth client ID/secret and exact origin are valid, and the Composer dependencies are present. | Owner authorizes test enablement; operator sets |
+| `BOARDPREP_GOOGLE_CLIENT_ID` | Empty safe placeholder | Google OAuth Web client ID. Keep in private server configuration; production social login remains closed under the existing account availability policy. | Owner creates; operator sets |
+| `BOARDPREP_GOOGLE_CLIENT_SECRET` | Empty safe placeholder | Google OAuth Web client secret. Store only in the provider's private secret facility. Rotate through Cloud Console and the secret facility; never commit or report it. | Owner creates; operator sets |
+| `BOARDPREP_FACEBOOK_LOGIN_ENABLED` | `false` | Defaults to `false`. Facebook Login is hidden unless this is `true`, the existing nonproduction account gate is enabled, the App ID/secret and exact origin are valid, and Composer dependencies are present. | Owner authorizes test enablement; operator sets |
+| `BOARDPREP_FACEBOOK_APP_ID` | Empty safe placeholder | Meta app ID used for Facebook Login and server-side token validation. It is not an app secret. | Owner creates; operator sets |
+| `BOARDPREP_FACEBOOK_APP_SECRET` | Empty safe placeholder | Meta app secret used only by server-side OAuth and signed deletion callbacks. Keep it in private server configuration and rotate in Meta App Dashboard and the secret facility. | Owner creates; operator sets |
 | `PRIVACY_OPERATOR_NAME` | Owner-provided; no placeholder value | Missing value leaves deployment-specific privacy terms incomplete; it does not prevent app boot. | Owner |
 | `PRIVACY_OPERATOR_CONTACT` | Owner-provided monitored contact; no placeholder value | Missing value leaves Product Readiness incomplete. Do not use an unmonitored address. | Owner |
 | `PRIVACY_RETENTION_NOTICE` | Exact approved learner-record retention/deletion wording; no placeholder value | Missing value leaves Product Readiness incomplete. Application deletion does not erase provider logs or independent backups. | Owner/privacy reviewer |
@@ -55,6 +63,100 @@ present in the example environment for the dormant MySQL adapter. They are not
 inputs for the supported JSON/SQLite production profile. Do not configure
 MySQL for this release. Any future database-driver decision requires a
 separately reviewed profile, backup/restore support, and migration plan.
+
+## Social sign-in setup and owner decisions
+
+The implementation uses the existing learner-account record and the private
+`private/learner-accounts/accounts.json` credential store in both JSON and
+SQLite application profiles. It records only a provider name, stable provider
+subject, and link timestamp. It does not retain provider access/refresh tokens,
+Facebook email, or Google email/profile fields. A provider subject is never
+matched to an existing account by email. Export includes linked provider IDs;
+the encrypted account backup contains the same identity records. Account
+deletion removes them with the account credentials.
+
+The exact callback URIs are computed from the owner-selected `APP_ORIGIN`:
+
+```text
+${APP_ORIGIN}/account/social/google/callback
+${APP_ORIGIN}/account/social/facebook/callback
+${APP_ORIGIN}/account/social/facebook/deauthorize
+${APP_ORIGIN}/account/social/facebook/data-deletion
+```
+
+The first two paths are OAuth callbacks. The last two are Meta server callbacks
+and accept signed requests; they remain distinct from the login routes. Use the
+same exact HTTPS origin in the application environment and each provider
+dashboard. Do not add a trailing path, broad wildcard, or extra redirect URI.
+
+Google setup is an owner task in Google Cloud Console: create a Web application
+OAuth client; configure its authorized JavaScript origin and the exact callback
+above; complete the consent-screen app name, logo, support contact, privacy
+policy, and terms links; then store the client ID/secret in private deployment
+configuration. The application asks only for `openid email`; it relies on the
+signed ID token and verified-email claim, and does not request Google APIs.
+Google requires brand verification for production applications that use
+Sign in with Google for authentication only. The button uses the approved
+standard color Google mark and the “Continue with Google” label; the owner must
+complete current consent-screen and branding review before any public use.
+
+Meta setup is an owner task in Meta for Developers: create or select a web app,
+add Facebook Login, configure the exact valid redirect URI above, enable strict
+redirect matching and HTTPS, and set the versioned Graph API policy to `v27.0`.
+Configure both the deauthorization and user data deletion callbacks. The
+application requests `public_profile` only, validates the access token via
+`debug_token`, and fetches only `/me?fields=id`. It does not request email,
+friends, posts, photos, messages, or other profile data. The owner must confirm
+the current app mode, app review, data use checkup, business/identity
+verification, and external-user requirements in the Meta dashboard; no such
+owner-side approval is asserted here.
+
+For development and staging, use synthetic accounts and credentials stored in
+a local private environment file or the staging secret facility. Provider
+console redirect URIs must exactly match the selected HTTPS staging origin. A
+loopback HTTP origin is accepted by application configuration only in a
+nonproduction environment; provider consoles may impose stricter rules. Do
+not use a public tunnel or temporary host without owner approval. Before a
+production change, the owner must separately authorize account availability,
+privacy/terms approval, provider review, staging acceptance, recovery support,
+and the exact activation change. The existing production account gate and
+production route exclusion are unchanged, so environment flags alone cannot
+open production account routes.
+
+Provider login and linking can be disabled immediately by setting its flag to
+`false`; hidden buttons and the provider callback then fail closed. Keep
+callback codes, OAuth state, access tokens, and provider secrets out of logs,
+browser storage, screenshots, release artifacts, and reports. OAuth providers
+return a short-lived authorization code in the callback query, so configure
+the web server, reverse proxy, CDN, WAF, and APM to log the callback path
+without its query string and to redact authorization headers and request
+bodies. For example, use the normalized request path in access logs rather
+than the full request target; do not enable query capture or HTTP debug traces
+for these routes. The application does not log callback parameters and marks
+callback responses `no-store`, but it cannot change provider or host logging.
+Rotate a compromised credential in the provider dashboard, update the secret
+facility, and keep the enablement flag off until staging verification passes.
+To disconnect in BoardPrep, the authenticated user confirms ownership and the
+local provider identity is removed. To revoke the app's grant at Google or
+Meta, the user may also need to remove BoardPrep from the provider's account
+security/settings page.
+
+New social-only registrations receive one-time recovery codes and can enroll a
+password after a fresh provider reauthentication. Encourage at least one saved
+recovery code or a second sign-in method. If all recovery methods and provider
+access are lost, account recovery requires the owner-controlled identity
+verification/support process; no such process or policy is fabricated here.
+The Meta deletion/deauthorization callback removes the Facebook identity from
+an account with another method, or runs the existing application account
+deletion workflow if Facebook is the account's last authentication method.
+Provider-side logs and external backups remain subject to their own retention
+and deletion requirements. Update the actual approved privacy notice before
+public account use.
+
+See the human acceptance addendum in
+[`HUMAN_TESTER_READINESS.md`](HUMAN_TESTER_READINESS.md) for bounded real
+provider tests. Synthetic signed-token and callback tests do not verify Google
+or Meta developer-account configuration or public app approval.
 
 ## Storage recommendation and ownership
 

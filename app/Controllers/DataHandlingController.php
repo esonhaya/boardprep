@@ -16,6 +16,13 @@ use Throwable;
 
 final class DataHandlingController
 {
+    public static function terms(): void
+    {
+        View::render('data-handling/terms-pending', [
+            'pageTitle' => 'Terms of Use | BoardPrep',
+        ]);
+    }
+
     public static function index(): void
     {
         if (AccountFeatureGate::enabled() && AccountSessionService::isAuthenticated()) {

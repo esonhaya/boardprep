@@ -92,6 +92,26 @@ final class AccountRepository
         });
     }
 
+    public function findByProviderIdentity(string $provider, string $subject): ?array
+    {
+        if (!self::validProviderSubject($provider, $subject)) {
+            return null;
+        }
+        return $this->withLock(LOCK_SH, static function (array $state) use ($provider, $subject): ?array {
+            foreach ($state['accounts'] as $account) {
+                if (!is_array($account)) continue;
+                foreach ((array) ($account['social_identities'] ?? []) as $identity) {
+                    if (is_array($identity)
+                        && ($identity['provider'] ?? null) === $provider
+                        && ($identity['subject'] ?? null) === $subject) {
+                        return $account;
+                    }
+                }
+            }
+            return null;
+        });
+    }
+
     public function directoryPath(): string
     {
         return $this->directory;
@@ -101,7 +121,8 @@ final class AccountRepository
     {
         return $this->mutate(static function (array &$state) use ($account): bool {
             $username = (string) ($account['username'] ?? '');
-            if ($username === '' || isset($state['accounts'][$username])) {
+            if ($username === '' || isset($state['accounts'][$username])
+                || !self::validIdentityList((array) ($account['social_identities'] ?? []))) {
                 return false;
             }
             foreach ($state['accounts'] as $existing) {
@@ -111,8 +132,77 @@ final class AccountRepository
                     return false;
                 }
             }
+            foreach ((array) ($account['social_identities'] ?? []) as $identity) {
+                if (self::identityExists($state['accounts'], $identity)) {
+                    return false;
+                }
+            }
             $state['accounts'][$username] = $account;
             return true;
+        });
+    }
+
+    /** @return 'linked'|'already_linked'|'provider_already_linked'|'identity_in_use'|'account_unavailable'|'invalid' */
+    public function linkProviderIdentity(string $accountId, string $provider, string $subject, string $linkedAt): string
+    {
+        if (!self::validProviderSubject($provider, $subject) || strtotime($linkedAt) === false) {
+            return 'invalid';
+        }
+        return $this->mutate(static function (array &$state) use ($accountId, $provider, $subject, $linkedAt): string {
+            $username = null;
+            $account = null;
+            foreach ($state['accounts'] as $key => $candidate) {
+                if (is_array($candidate) && ($candidate['account_id'] ?? null) === $accountId) {
+                    $username = $key;
+                    $account = $candidate;
+                    break;
+                }
+            }
+            if (!is_array($account) || ($account['status'] ?? '') !== 'active') {
+                return 'account_unavailable';
+            }
+            $identities = array_values((array) ($account['social_identities'] ?? []));
+            foreach ($identities as $identity) {
+                if (!is_array($identity)) continue;
+                if (($identity['provider'] ?? null) === $provider) {
+                    return ($identity['subject'] ?? null) === $subject ? 'already_linked' : 'provider_already_linked';
+                }
+            }
+            if (self::identityExists($state['accounts'], ['provider' => $provider, 'subject' => $subject], $accountId)) {
+                return 'identity_in_use';
+            }
+            $identities[] = ['provider' => $provider, 'subject' => $subject, 'linked_at' => $linkedAt];
+            $account['social_identities'] = $identities;
+            $account['auth_version'] = (int) ($account['auth_version'] ?? 1) + 1;
+            $account['updated_at'] = gmdate(DATE_ATOM);
+            $state['accounts'][$username] = $account;
+            return 'linked';
+        });
+    }
+
+    /** @return 'unlinked'|'not_linked'|'last_auth_method'|'account_unavailable' */
+    public function unlinkProviderIdentity(string $accountId, string $provider): string
+    {
+        if (!in_array($provider, ['google', 'facebook'], true)) return 'not_linked';
+        return $this->mutate(static function (array &$state) use ($accountId, $provider): string {
+            foreach ($state['accounts'] as $username => $account) {
+                if (!is_array($account) || ($account['account_id'] ?? null) !== $accountId) continue;
+                if (($account['status'] ?? '') !== 'active') return 'account_unavailable';
+                $identities = array_values((array) ($account['social_identities'] ?? []));
+                $remaining = array_values(array_filter(
+                    $identities,
+                    static fn(mixed $identity): bool => !is_array($identity) || ($identity['provider'] ?? null) !== $provider
+                ));
+                if (count($remaining) === count($identities)) return 'not_linked';
+                $hasPassword = is_string($account['password_hash'] ?? null) && $account['password_hash'] !== '';
+                if (!$hasPassword && $remaining === []) return 'last_auth_method';
+                $account['social_identities'] = $remaining;
+                $account['auth_version'] = (int) ($account['auth_version'] ?? 1) + 1;
+                $account['updated_at'] = gmdate(DATE_ATOM);
+                $state['accounts'][$username] = $account;
+                return 'unlinked';
+            }
+            return 'account_unavailable';
         });
     }
 
@@ -127,9 +217,15 @@ final class AccountRepository
                 if (!is_array($changed)
                 || ($changed['account_id'] ?? null) !== $accountId
                 || ($changed['username'] ?? null) !== $username
-                || ($changed['learner_id'] ?? null) !== ($account['learner_id'] ?? null)) {
+                || ($changed['learner_id'] ?? null) !== ($account['learner_id'] ?? null)
+                || !self::validIdentityList((array) ($changed['social_identities'] ?? []))) {
                     throw new RuntimeException('Account update did not preserve its identity.');
                 }
+            foreach ((array) ($changed['social_identities'] ?? []) as $identity) {
+                if (self::identityExists($state['accounts'], $identity, $accountId)) {
+                    throw new RuntimeException('Provider identity is already linked to another account.');
+                }
+            }
                 $state['accounts'][$username] = $changed;
                 return $changed;
             }
@@ -148,8 +244,14 @@ final class AccountRepository
             if (!is_array($changed)
                 || ($changed['account_id'] ?? null) !== ($account['account_id'] ?? null)
                 || ($changed['username'] ?? null) !== $username
-                || ($changed['learner_id'] ?? null) !== ($account['learner_id'] ?? null)) {
+                || ($changed['learner_id'] ?? null) !== ($account['learner_id'] ?? null)
+                || !self::validIdentityList((array) ($changed['social_identities'] ?? []))) {
                 throw new RuntimeException('Account update did not preserve its identity.');
+            }
+            foreach ((array) ($changed['social_identities'] ?? []) as $identity) {
+                if (self::identityExists($state['accounts'], $identity, (string) ($account['account_id'] ?? ''))) {
+                    throw new RuntimeException('Provider identity is already linked to another account.');
+                }
             }
             $state['accounts'][$username] = $changed;
             return $changed;
@@ -279,6 +381,51 @@ final class AccountRepository
             || ($permissions & 0700) !== ($mode & 0700)) {
             throw new RuntimeException('Private account storage permissions are insufficient.');
         }
+    }
+
+    private static function validIdentityList(array $identities): bool
+    {
+        if (!array_is_list($identities) || count($identities) > 2) return false;
+        $seen = [];
+        foreach ($identities as $identity) {
+            if (!is_array($identity)
+                || !self::validProviderSubject((string) ($identity['provider'] ?? ''), (string) ($identity['subject'] ?? ''))
+                || !is_string($identity['linked_at'] ?? null)
+                || strtotime($identity['linked_at']) === false
+                || array_diff(array_keys($identity), ['provider', 'subject', 'linked_at']) !== []) {
+                return false;
+            }
+            $provider = (string) $identity['provider'];
+            if (isset($seen[$provider])) return false;
+            $seen[$provider] = true;
+        }
+        return true;
+    }
+
+    private static function validProviderSubject(string $provider, string $subject): bool
+    {
+        return in_array($provider, ['google', 'facebook'], true)
+            && strlen($subject) <= 255
+            && preg_match('/\A[A-Za-z0-9._:-]{1,255}\z/', $subject) === 1;
+    }
+
+    private static function identityExists(array $accounts, mixed $identity, ?string $excludeAccountId = null): bool
+    {
+        if (!is_array($identity)) return false;
+        foreach ($accounts as $account) {
+            if (!is_array($account)
+                || ($excludeAccountId !== null && ($account['account_id'] ?? null) === $excludeAccountId)) {
+                continue;
+            }
+            foreach ((array) ($account['social_identities'] ?? []) as $existing) {
+                if (is_array($existing)
+                    && ($existing['provider'] ?? null) === ($identity['provider'] ?? null)
+                    && ($existing['subject'] ?? null) === ($identity['subject'] ?? null)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private function withLock(int $mode, callable $callback): mixed

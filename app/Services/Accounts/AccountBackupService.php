@@ -32,13 +32,14 @@ final class AccountBackupService
                 'account_id' => (string) $rawAccount['account_id'],
                 'learner_id' => (string) $rawAccount['learner_id'],
                 'username' => (string) $rawAccount['username'],
-                'password_hash' => (string) $rawAccount['password_hash'],
+                'password_hash' => $rawAccount['password_hash'] ?? null,
                 'created_at' => (string) $rawAccount['created_at'],
                 'updated_at' => (string) ($rawAccount['updated_at'] ?? $rawAccount['created_at']),
                 'auth_version' => (int) ($rawAccount['auth_version'] ?? 1),
                 'status' => 'active',
                 'preferences' => is_array($rawAccount['preferences'] ?? null) ? $rawAccount['preferences'] : [],
                 'recovery_code_hashes' => array_values((array) ($rawAccount['recovery_code_hashes'] ?? [])),
+                'social_identities' => array_values((array) ($rawAccount['social_identities'] ?? [])),
             ];
             $records = $inventory['records'];
             foreach ($records as &$collection) {
@@ -62,11 +63,11 @@ final class AccountBackupService
                 $schemas[$name] = (int) $definition['schema_version'];
             }
             $counts['credential_profile'] = 1;
-            $schemas['credential_profile'] = 1;
+            $schemas['credential_profile'] = 2;
             $payload = [
-                'payload_schema_version' => 1,
+                'payload_schema_version' => 2,
                 'manifest' => [
-                    'format' => 'boardprep-account-backup-payload-v1',
+                    'format' => 'boardprep-account-backup-payload-v2',
                     'created_at' => gmdate(DATE_ATOM),
                     'included_collections' => array_keys($counts),
                     'record_counts' => $counts,
@@ -108,7 +109,7 @@ final class AccountBackupService
             }
             self::writePrivateFile($outputPath, $archive);
 
-            return ['path' => $outputPath, 'record_counts' => $counts, 'schema_version' => 1];
+            return ['path' => $outputPath, 'record_counts' => $counts, 'schema_version' => 2];
         });
     }
 

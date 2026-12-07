@@ -48,6 +48,9 @@ jobs:
           extensions: json, session, pdo_sqlite, mbstring, curl
           coverage: none
 
+      - name: Install locked runtime dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
+
       - name: Record exact commit and run Doctor release
         id: doctor
         run: |
@@ -109,6 +112,10 @@ jobs:
           - test_id: account-encrypted-backup-restore-sqlite
             test_path: tools/Tests/AccountBackupTest.php
             backup_test_driver: sqlite
+          - test_id: social-authentication-integration
+            test_path: tools/Tests/SocialAuthenticationIntegrationTest.php
+          - test_id: social-authentication-http
+            test_path: tools/Tests/SocialAuthenticationHttpTest.php
           - test_id: account-backup-cli-secret-handling
             test_path: tools/Tests/AccountBackupCliTest.php
           - test_id: simulator-fixture-privacy
@@ -120,8 +127,11 @@ jobs:
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.3'
-          extensions: json, session, pdo_sqlite, mbstring, sodium
+          extensions: json, session, pdo_sqlite, mbstring, sodium, curl
           coverage: none
+
+      - name: Install locked runtime dependencies
+        run: composer install --no-interaction --no-progress --prefer-dist
 
       - name: Run focused security and privacy test
         env:

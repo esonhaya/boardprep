@@ -3,6 +3,7 @@
     <h1>Create an account</h1>
     <p>Accounts are available only in the enabled nonproduction preview. You can continue practicing anonymously without registering.</p>
     <p>Choose a username, not an email address. BoardPrep does not send email or verify an email address in this foundation.</p>
+    <?php require __DIR__ . '/partials/social-buttons.php'; ?>
     <?php if (is_string($message ?? null) && $message !== ''): ?>
         <p class="alert <?= ($error ?? false) ? 'alert-danger' : 'alert-success' ?>" role="alert"><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8') ?></p>
     <?php endif; ?>
@@ -25,5 +26,6 @@
         <button type="submit">Create account</button>
     </form>
     <p><a href="/account/login">Already have an account? Sign in</a></p>
-    <p><a href="/">Continue anonymously</a></p>
+    <p><a href="/">Continue as guest</a></p>
+    <p class="account-policy-links"><a href="/privacy">Privacy notice</a> · <a href="/terms">Terms of Use</a></p>
 </section>

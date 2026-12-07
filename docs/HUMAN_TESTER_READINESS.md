@@ -194,6 +194,26 @@ targets, B716/B717 responsive overflow, keyboard focus, and semantics. They do
 not change any `HUMAN_STATUS`; all twelve cases remain `NOT_RUN` until a tester
 records an actual observation.
 
+## Social sign-in human acceptance addendum
+
+These bounded cases are additional to MVP-01 through MVP-12. The canonical
+MVP table above remains the parser input and its twelve recorded statuses are
+unchanged. Social acceptance is **not run** until a named tester has current
+owner-approved provider test apps and reports the exact candidate SHA. Use no
+genuine learner data; limit each provider to one synthetic new account and one
+synthetic existing account, then remove or reset those accounts after the run.
+
+| CASE | PROVIDER / PRECONDITION | HUMAN ACTION | HUMAN PASS EXPECTED | FAIL SIGNAL | TESTER_ALIAS | TEST_DATE_UTC | HUMAN_STATUS |
+|---|---|---|---|---|---|---|---|
+| SOCIAL-01 | Google test app, approved HTTPS staging origin, fresh synthetic identity | Register with Google, cancel once and retry, then sign in again as the same identity | Cancellation returns safely; first consent creates one account; next sign-in returns to the same learner account without asking for unrelated permissions | Account duplicate, unexpected permission, confusing cancellation, or progress isolation failure | `PENDING` | `PENDING` | `HUMAN_STATUS=NOT_RUN` |
+| SOCIAL-02 | Facebook test app, approved HTTPS staging origin, fresh synthetic identity | Register and return with Facebook; where available, decline optional email sharing and retry | Login succeeds using the app-scoped ID without email; only `public_profile` is requested; cancellation returns safely | Email is required or treated as verified, permissions exceed public profile, or duplicate account is created | `PENDING` | `PENDING` | `HUMAN_STATUS=NOT_RUN` |
+| SOCIAL-03 | Existing synthetic password account with a saved learner attempt | While signed in, explicitly link one provider, try linking an identity already linked elsewhere, then disconnect the provider after ownership confirmation | The existing learner ID and attempt remain; duplicate linking is rejected; disconnect removes only the requested provider identity and the last usable method is protected | Silent email-based merge, account/progress switch, duplicate identity accepted, or final method removed | `PENDING` | `PENDING` | `HUMAN_STATUS=NOT_RUN` |
+| SOCIAL-04 | Phone-sized HTTPS staging view and a social-only synthetic account | Check provider buttons and errors at narrow mobile width; use keyboard navigation; save recovery codes, enroll a password, rotate recovery codes, and confirm the old code stops working | Controls remain readable and usable; focus is visible; recovery guidance is clear; a password and replacement codes work without losing learner history | Overflow, hidden focus, unlabeled action, unrecoverable flow, or stale recovery code accepted | `PENDING` | `PENDING` | `HUMAN_STATUS=NOT_RUN` |
+
+Record physical Android, screen-reader, provider approval, and hosted results
+only when those steps are actually performed. Browser automation and synthetic
+provider assertions do not complete these human cases.
+
 ## Recording a human run
 
 Record one row for each case actually attempted. A tester must not infer a pass

@@ -45,6 +45,7 @@ final class AccountDataService
                 'created_at' => (string) ($account['created_at'] ?? ''),
                 'updated_at' => (string) ($account['updated_at'] ?? ''),
                 'preferences' => is_array($account['preferences'] ?? null) ? $account['preferences'] : [],
+                'linked_identities' => $inventory['linked_identities'],
             ],
             'scope' => 'Saved quiz attempts, unfinished account-owned exam drafts, derived weakness summaries, flashcard review state, private learner notes, question issue reports, an editable study calendar, and account preferences owned by this account.',
             'records' => $records,

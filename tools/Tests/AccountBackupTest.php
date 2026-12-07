@@ -89,6 +89,9 @@ try {
     $repository = new AccountRepository();
     $account = $repository->findByUsername('batch693-backup');
     accountBackupAssert(is_array($registered['account']) && is_array($account), 'Synthetic backup account could not be created.');
+    accountBackupAssert($repository->linkProviderIdentity(
+        (string) $account['account_id'], 'google', 'synthetic-google-subject-776', gmdate(DATE_ATOM)
+    ) === 'linked', 'Synthetic linked provider identity was not added to the backup fixture.');
     $learnerId = (string) $account['learner_id'];
     App::storage()->create('attempts', [
         'id' => 'batch693-backup-attempt',
@@ -225,6 +228,10 @@ try {
     accountBackupThrows(static fn() => $backup->verify($headerTamperPath, $passphrase), 'BACKUP_AUTHENTICATION_FAILED');
 
     $decodedPayload = AccountBackupCrypto::decrypt($archive, $passphrase);
+    accountBackupAssert(($decodedPayload['payload_schema_version'] ?? null) === 2
+        && ($decodedPayload['account']['social_identities'][0]['provider'] ?? null) === 'google'
+        && ($decodedPayload['account']['social_identities'][0]['subject'] ?? null) === 'synthetic-google-subject-776',
+        'Encrypted backup did not preserve the linked provider identity under the new credential schema.');
     $archivedDraft = $decodedPayload['collections']['exam_drafts'][0] ?? null;
     accountBackupAssert(is_array($archivedDraft)
         && ($archivedDraft['id'] ?? null) === $syntheticDraftId
@@ -308,6 +315,8 @@ try {
     accountBackupAssert(isset($restoredAccounts['accounts']['batch693-backup'])
         && $restoredAccounts['accounts']['batch693-backup']['learner_id'] === $learnerId,
         'Restored credentials and learner identity do not match.');
+    accountBackupAssert(($restoredAccounts['accounts']['batch693-backup']['social_identities'][0]['subject'] ?? null) === 'synthetic-google-subject-776',
+        'Isolated restore did not preserve the linked social identity.');
     $restoredDrafts = json_decode((string) file_get_contents($destination . '/exam-drafts.json'), true, 32, JSON_THROW_ON_ERROR);
     accountBackupAssert(count($restoredDrafts) === 1
         && ($restoredDrafts[0]['id'] ?? null) === $syntheticDraftId

@@ -23,6 +23,7 @@ storage/private/learner-accounts/
 
 # Browser acceptance output
 node_modules/
+vendor/
 test-results/
 playwright-report/
 screenshots/

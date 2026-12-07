@@ -181,7 +181,7 @@ final class AccountDataInventoryService
             'storage_location' => 'private/learner-accounts/accounts.json',
             'read_path' => 'AccountRepository::findById and AccountSessionService::current',
             'write_path' => 'AccountService registration, password, preferences, recovery, and deletion transitions',
-            'export' => 'Username, timestamps, and preferences are included; credential material is excluded.',
+            'export' => 'Username, timestamps, preferences, and linked provider names/subject IDs/link times are included; password and recovery credential material are excluded.',
             'deletion' => 'Credentials and preferences are replaced with a minimal non-login tombstone after learner records verify clean.',
             'backup' => 'Credential/profile record is included only inside authenticated encryption.',
             'retention' => 'Application profile values are removed on completion; tombstone holds only operational identity/journal metadata.',
@@ -189,6 +189,14 @@ final class AccountDataInventoryService
 
         return [
             'account' => $stored,
+            'linked_identities' => array_values(array_map(
+                static fn(array $identity): array => [
+                    'provider' => (string) ($identity['provider'] ?? ''),
+                    'subject' => (string) ($identity['subject'] ?? ''),
+                    'linked_at' => (string) ($identity['linked_at'] ?? ''),
+                ],
+                array_values(array_filter((array) ($stored['social_identities'] ?? []), 'is_array'))
+            )),
             'learner_id' => $learnerId,
             'collections' => $collections,
             'records' => $records,
@@ -233,6 +241,8 @@ final class AccountDataInventoryService
                 'write_path' => 'AccountService password and recovery transitions',
                 'password_hash_count' => isset($stored['password_hash']) ? 1 : 0,
                 'recovery_code_digest_count' => is_array($stored['recovery_code_hashes'] ?? null) ? count($stored['recovery_code_hashes']) : 0,
+                'linked_provider_count' => count((array) ($stored['social_identities'] ?? [])),
+                'provider_tokens_retained' => false,
                 'export' => 'Excluded from account data exports.',
                 'deletion' => 'Removed when credentials are replaced with the verified deletion tombstone.',
                 'backup' => 'Included only inside authenticated encryption for isolated recovery.',

@@ -5,6 +5,8 @@ declare(strict_types=1);
 use App\Controllers\BoardController;
 use App\Controllers\AcceptanceCenterController;
 use App\Controllers\AccountController;
+use App\Controllers\SocialAuthController;
+use App\Controllers\FacebookDataDeletionController;
 use App\Controllers\AcademicReviewController;
 use App\Controllers\BlueprintController;
 use App\Controllers\BlueprintHealthController;
@@ -45,8 +47,11 @@ $router->get(
 );
 $router->get("/exams", [HomeController::class, "exams"]);
 $router->get("/privacy", [DataHandlingController::class, "index"]);
+$router->get("/terms", [DataHandlingController::class, "terms"]);
 $router->get("/privacy/export", [DataHandlingController::class, "export"]);
 $router->post("/privacy/data/clear", [DataHandlingController::class, "clear"]);
+$router->post('/account/social/facebook/deauthorize', [FacebookDataDeletionController::class, 'deauthorize']);
+$router->post('/account/social/facebook/data-deletion', [FacebookDataDeletionController::class, 'requestDeletion']);
 
 $router->get(
     "/grammar",
@@ -139,6 +144,24 @@ if (AccountFeatureGate::enabled()) {
     $router->post('/account/recover', [AccountController::class, 'recover']);
     $router->post('/account/export', [AccountController::class, 'export']);
     $router->post('/account/deletion-request', [AccountController::class, 'requestDeletion']);
+    $router->get('/account/social/google/start', [SocialAuthController::class, 'startGoogle']);
+    $router->get('/account/social/facebook/start', [SocialAuthController::class, 'startFacebook']);
+    $router->get('/account/social/google/callback', [SocialAuthController::class, 'callbackGoogle']);
+    $router->get('/account/social/facebook/callback', [SocialAuthController::class, 'callbackFacebook']);
+    $router->post('/account/social/google/link', [SocialAuthController::class, 'linkGoogle']);
+    $router->post('/account/social/facebook/link', [SocialAuthController::class, 'linkFacebook']);
+    $router->post('/account/social/google/enroll-password', [SocialAuthController::class, 'enrollPasswordGoogle']);
+    $router->post('/account/social/facebook/enroll-password', [SocialAuthController::class, 'enrollPasswordFacebook']);
+    $router->post('/account/social/google/confirm-delete', [SocialAuthController::class, 'confirmDeleteGoogle']);
+    $router->post('/account/social/facebook/confirm-delete', [SocialAuthController::class, 'confirmDeleteFacebook']);
+    $router->post('/account/social/google/confirm-export', [SocialAuthController::class, 'confirmExportGoogle']);
+    $router->post('/account/social/facebook/confirm-export', [SocialAuthController::class, 'confirmExportFacebook']);
+    $router->post('/account/social/google/confirm-unlink', [SocialAuthController::class, 'confirmUnlinkGoogle']);
+    $router->post('/account/social/facebook/confirm-unlink', [SocialAuthController::class, 'confirmUnlinkFacebook']);
+    $router->post('/account/social/google/confirm-recovery', [SocialAuthController::class, 'confirmRecoveryCodesGoogle']);
+    $router->post('/account/social/facebook/confirm-recovery', [SocialAuthController::class, 'confirmRecoveryCodesFacebook']);
+    $router->post('/account/social/unlink', [SocialAuthController::class, 'unlink']);
+    $router->post('/account/password/enroll', [SocialAuthController::class, 'enrollPassword']);
 }
 
 $router->get('/developer/acceptance', [AcceptanceCenterController::class, 'index']);

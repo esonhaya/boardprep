@@ -12,6 +12,7 @@ use App\Services\Accounts\AccountDeletionService;
 use App\Services\Accounts\AccountFeatureGate;
 use App\Services\Accounts\AccountService;
 use App\Services\Accounts\AccountSessionService;
+use App\Services\Accounts\SocialAuthConfiguration;
 use App\Services\Shared\CsrfTokenService;
 use InvalidArgumentException;
 use RuntimeException;
@@ -32,6 +33,7 @@ final class AccountController
             'pageTitle' => 'Create an account | BoardPrep',
             'csrfToken' => CsrfTokenService::token(),
             'message' => null,
+            'providers' => SocialAuthConfiguration::enabledProviders(),
         ]);
     }
 
@@ -44,6 +46,7 @@ final class AccountController
                 'csrfToken' => CsrfTokenService::token(),
                 'message' => 'This form expired. Reload it and try again.',
                 'error' => true,
+                'providers' => SocialAuthConfiguration::enabledProviders(),
             ]);
             return;
         }
@@ -58,6 +61,7 @@ final class AccountController
                 'username' => $username,
                 'message' => 'The password entries do not match.',
                 'error' => true,
+                'providers' => SocialAuthConfiguration::enabledProviders(),
             ]);
             return;
         }
@@ -90,6 +94,7 @@ final class AccountController
             'pageTitle' => 'Sign in | BoardPrep',
             'csrfToken' => CsrfTokenService::token(),
             'message' => null,
+            'providers' => SocialAuthConfiguration::enabledProviders(),
         ]);
     }
 
@@ -102,6 +107,7 @@ final class AccountController
                 'csrfToken' => CsrfTokenService::token(),
                 'message' => 'This form expired. Reload it and try again.',
                 'error' => true,
+                'providers' => SocialAuthConfiguration::enabledProviders(),
             ]);
             return;
         }
@@ -117,6 +123,7 @@ final class AccountController
             'username' => $username,
             'message' => 'Sign-in could not be completed. Check your details or try again later.',
             'error' => true,
+            'providers' => SocialAuthConfiguration::enabledProviders(),
         ]);
     }
 
@@ -138,6 +145,7 @@ final class AccountController
         self::render('account/profile', [
             'pageTitle' => 'Account profile | BoardPrep',
             'account' => $account,
+            'providers' => SocialAuthConfiguration::enabledProviders(),
             'csrfToken' => CsrfTokenService::token(),
             'sessionDetails' => AccountSessionService::sessionDetails(),
             'flash' => \SessionService::consumeFlash(),
@@ -152,12 +160,16 @@ final class AccountController
             'account' => $account,
             'csrfToken' => CsrfTokenService::token(),
             'message' => null,
+            'providers' => SocialAuthConfiguration::enabledProviders(),
+            'flash' => \SessionService::consumeFlash(),
+            'canEnrollPassword' => self::hasFreshSocialProof($account, ['enroll_password']),
+            'canRotateRecoveryCodes' => self::hasFreshSocialProof($account, ['rotate_recovery_codes']),
         ]);
     }
 
     public static function changePassword(): void
     {
-        self::requireAccount();
+        $account = self::requireAccount();
         if (!CsrfTokenService::valid(Request::input('csrf_token'))) {
             self::securityMessage('This form expired. Reload it and try again.', true);
         }
@@ -181,13 +193,16 @@ final class AccountController
 
     public static function rotateRecoveryCodes(): void
     {
-        self::requireAccount();
+        $account = self::requireAccount();
         if (!CsrfTokenService::valid(Request::input('csrf_token'))) {
             self::securityMessage('This form expired. Reload it and try again.', true);
         }
+        if (empty($account['has_password']) && Request::input('confirm_recovery') !== 'ROTATE') {
+            self::securityMessage('Type ROTATE to confirm replacing your recovery codes.', true);
+        }
         $codes = (new AccountService())->rotateRecoveryCodes(self::text(Request::input('current_password')));
         if (!is_array($codes)) {
-            self::securityMessage('Recovery codes were not changed. Check your current password and try again.', true);
+            self::securityMessage('Recovery codes were not changed. Confirm your password or reauthenticate with a provider and try again.', true);
         }
         self::render('account/recovery-codes', [
             'pageTitle' => 'Save new recovery codes | BoardPrep',
@@ -238,10 +253,13 @@ final class AccountController
 
     public static function export(): void
     {
-        self::requireAccount();
-        if (!CsrfTokenService::valid(Request::input('csrf_token'))
-            || !self::verifyCurrentPassword(self::text(Request::input('current_password')))) {
-            \SessionService::flash('error', 'Confirm your password in a fresh account session before exporting your data.');
+        $account = self::requireAccount();
+        $typedConfirmation = !empty($account['has_password']) || Request::input('confirm_export') === 'EXPORT';
+        $validReauthentication = !empty($account['has_password'])
+            ? self::verifyCurrentPassword(self::text(Request::input('current_password')))
+            : self::consumeSocialProof($account, 'export_account');
+        if (!CsrfTokenService::valid(Request::input('csrf_token')) || !$validReauthentication || !$typedConfirmation) {
+            \SessionService::flash('error', 'Confirm your password or reauthenticate with a linked provider, then type EXPORT to continue.');
             Response::redirect('/account/profile', 303);
         }
         try {
@@ -270,7 +288,7 @@ final class AccountController
             && $confirmed
             && (new AccountService())->requestDeletion(self::text(Request::input('current_password')));
         if (!$valid) {
-            \SessionService::flash('error', 'The request was not recorded. Confirm the action and current password, then try again.');
+            \SessionService::flash('error', 'The request was not recorded. Confirm the action and reauthenticate, then try again.');
             Response::redirect('/account/profile', 303);
         }
         AccountSessionService::logout();
@@ -292,6 +310,30 @@ final class AccountController
         return (new AccountService())->verifyCurrentPassword($password);
     }
 
+    private static function consumeSocialProof(array $account, string $purpose): bool
+    {
+        $proof = $_SESSION['social_sensitive_reauth'] ?? null;
+        if (!is_array($proof)
+            || ($proof['account_id'] ?? null) !== ($account['account_id'] ?? null)
+            || ($proof['purpose'] ?? null) !== $purpose
+            || !is_int($proof['verified_at'] ?? null)
+            || time() - $proof['verified_at'] > 300) {
+            return false;
+        }
+        unset($_SESSION['social_sensitive_reauth']);
+        return true;
+    }
+
+    private static function hasFreshSocialProof(array $account, array $purposes): bool
+    {
+        $proof = $_SESSION['social_sensitive_reauth'] ?? null;
+        return is_array($proof)
+            && ($proof['account_id'] ?? null) === ($account['account_id'] ?? null)
+            && in_array($proof['purpose'] ?? null, $purposes, true)
+            && is_int($proof['verified_at'] ?? null)
+            && time() - $proof['verified_at'] <= 300;
+    }
+
     private static function securityMessage(string $message, bool $error): never
     {
         $account = self::requireAccount();
@@ -301,6 +343,10 @@ final class AccountController
             'csrfToken' => CsrfTokenService::token(),
             'message' => $message,
             'error' => $error,
+            'providers' => SocialAuthConfiguration::enabledProviders(),
+            'canEnrollPassword' => self::hasFreshSocialProof($account, ['enroll_password']),
+            'canRotateRecoveryCodes' => self::hasFreshSocialProof($account, ['rotate_recovery_codes']),
+            'flash' => null,
         ]);
         exit;
     }

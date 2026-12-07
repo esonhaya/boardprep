@@ -54,6 +54,7 @@ final class AccountService
             'deletion_requested_at' => null,
             'preferences' => self::defaultPreferences(),
             'recovery_code_hashes' => array_map(static fn(string $code): string => hash('sha256', self::normalizeRecoveryCode($code)), $codes),
+            'social_identities' => [],
         ];
 
         $created = $this->repository->create($account);
@@ -150,29 +151,88 @@ final class AccountService
         });
     }
 
+    /** Set the first password after a recent successful provider reauthentication. */
+    public function enrollPasswordAfterSocialReauthentication(string $newPassword): bool
+    {
+        $session = AccountSessionService::current();
+        $proof = $_SESSION['social_sensitive_reauth'] ?? null;
+        if (!is_array($session) || !is_array($proof)
+            || ($proof['account_id'] ?? null) !== $session['account_id']
+            || ($proof['purpose'] ?? null) !== 'enroll_password'
+            || !is_int($proof['verified_at'] ?? null)
+            || time() - $proof['verified_at'] > 300) {
+            return false;
+        }
+        AccountPasswordPolicy::validate($newPassword);
+        return AccountLifecycleLock::withLock(function () use ($session, $newPassword): bool {
+            $freshSession = AccountSessionService::current();
+            $account = $this->repository->findById((string) $session['account_id']);
+            if (!is_array($freshSession) || $freshSession['account_id'] !== $session['account_id']
+                || !is_array($account) || ($account['status'] ?? '') !== 'active'
+                || (is_string($account['password_hash'] ?? null) && $account['password_hash'] !== '')) {
+                return false;
+            }
+            $hash = AccountPasswordPolicy::hash($newPassword);
+            $updated = $this->repository->updateById((string) $session['account_id'], static function (array $current) use ($hash): array {
+                if (($current['status'] ?? '') === 'active'
+                    && (!is_string($current['password_hash'] ?? null) || $current['password_hash'] === '')) {
+                    $current['password_hash'] = $hash;
+                    $current['auth_version'] = (int) ($current['auth_version'] ?? 0) + 1;
+                    $current['updated_at'] = gmdate(DATE_ATOM);
+                }
+                return $current;
+            });
+            if (!is_array($updated) || !is_string($updated['password_hash'] ?? null)
+                || $updated['password_hash'] !== $hash) {
+                return false;
+            }
+            unset($_SESSION['social_sensitive_reauth']);
+            AccountSessionService::refresh($updated);
+            return true;
+        });
+    }
+
     public function rotateRecoveryCodes(string $currentPassword): ?array
     {
         $session = AccountSessionService::current();
         if (!is_array($session) || !$this->reserveReauthentication($session)) {
             return null;
         }
-        return AccountLifecycleLock::withLock(function () use ($session, $currentPassword): ?array {
+        $account = $this->repository->findById((string) $session['account_id']);
+        if (!is_array($account) || ($account['status'] ?? '') !== 'active') return null;
+        $hasPassword = is_string($account['password_hash'] ?? null) && $account['password_hash'] !== '';
+        $proof = $_SESSION['social_sensitive_reauth'] ?? null;
+        $hasSocialProof = !$hasPassword && is_array($proof)
+            && ($proof['account_id'] ?? null) === $session['account_id']
+            && ($proof['purpose'] ?? null) === 'rotate_recovery_codes'
+            && is_int($proof['verified_at'] ?? null)
+            && time() - $proof['verified_at'] <= 300;
+        if (($hasPassword && !AccountPasswordPolicy::verify($currentPassword, $account['password_hash']))
+            || (!$hasPassword && !$hasSocialProof)) {
+            return null;
+        }
+        return AccountLifecycleLock::withLock(function () use ($session, $currentPassword, $hasPassword, $hasSocialProof): ?array {
             $freshSession = AccountSessionService::current();
             if (!is_array($freshSession) || $freshSession['account_id'] !== $session['account_id']) {
                 return null;
             }
-            $account = $this->repository->findById((string) $session['account_id']);
-            if (!is_array($account) || ($account['status'] ?? '') !== 'active'
-                || !AccountPasswordPolicy::verify($currentPassword, (string) ($account['password_hash'] ?? ''))) {
+            $currentAccount = $this->repository->findById((string) $session['account_id']);
+            $currentHasPassword = is_array($currentAccount)
+                && is_string($currentAccount['password_hash'] ?? null)
+                && $currentAccount['password_hash'] !== '';
+            if (!is_array($currentAccount) || ($currentAccount['status'] ?? '') !== 'active'
+                || ($hasPassword && (!$currentHasPassword || !AccountPasswordPolicy::verify($currentPassword, $currentAccount['password_hash'])))
+                || (!$hasPassword && ($currentHasPassword || !$hasSocialProof))) {
                 return null;
             }
             $codes = self::newRecoveryCodes();
             $hashes = array_map(static fn(string $code): string => hash('sha256', self::normalizeRecoveryCode($code)), $codes);
             $rotated = false;
-            $updated = $this->repository->updateById((string) $session['account_id'], static function (array $current) use ($currentPassword, $hashes, &$rotated): array {
+            $updated = $this->repository->updateById((string) $session['account_id'], static function (array $current) use ($currentPassword, $hasPassword, $hashes, &$rotated): array {
                 if (($current['status'] ?? '') !== 'active'
-                    || !is_string($current['password_hash'] ?? null)
-                    || !AccountPasswordPolicy::verify($currentPassword, $current['password_hash'])) {
+                    || ($hasPassword && (!is_string($current['password_hash'] ?? null)
+                        || !AccountPasswordPolicy::verify($currentPassword, $current['password_hash'])))
+                    || (!$hasPassword && is_string($current['password_hash'] ?? null) && $current['password_hash'] !== '')) {
                     return $current;
                 }
                 $current['recovery_code_hashes'] = $hashes;
@@ -183,6 +243,7 @@ final class AccountService
             if (!is_array($updated) || !$rotated) {
                 return null;
             }
+            if (!$hasPassword) unset($_SESSION['social_sensitive_reauth']);
             AccountSessionService::refresh($updated);
             return $codes;
         });
@@ -276,20 +337,33 @@ final class AccountService
             return false;
         }
         $account = $this->repository->findById((string) $session['account_id']);
-        if (!is_array($account) || !AccountPasswordPolicy::verify($currentPassword, (string) ($account['password_hash'] ?? ''))) {
+        if (!is_array($account)) {
             return false;
         }
+        $socialProof = $_SESSION['social_sensitive_reauth'] ?? null;
+        $hasPassword = is_string($account['password_hash'] ?? null) && $account['password_hash'] !== '';
+        $recentSocialProof = !$hasPassword && is_array($socialProof)
+            && ($socialProof['account_id'] ?? null) === $session['account_id']
+            && ($socialProof['purpose'] ?? null) === 'delete_account'
+            && is_int($socialProof['verified_at'] ?? null)
+            && time() - $socialProof['verified_at'] <= 300;
+        if (($hasPassword && !AccountPasswordPolicy::verify($currentPassword, $account['password_hash']))
+            || (!$hasPassword && !$recentSocialProof)) {
+            return false;
+        }
+        if ($recentSocialProof) unset($_SESSION['social_sensitive_reauth']);
         $requested = false;
-        return AccountLifecycleLock::withLock(function () use ($session, $currentPassword): bool {
+        return AccountLifecycleLock::withLock(function () use ($session, $currentPassword, $hasPassword, $recentSocialProof): bool {
             $requested = false;
             $freshSession = AccountSessionService::current();
             if (!is_array($freshSession) || $freshSession['account_id'] !== $session['account_id']) {
                 return false;
             }
-            $updated = $this->repository->updateById((string) $session['account_id'], static function (array $current) use ($currentPassword, &$requested): array {
-                if (($current['status'] ?? '') !== 'active'
-                    || !is_string($current['password_hash'] ?? null)
-                    || !AccountPasswordPolicy::verify($currentPassword, $current['password_hash'])) {
+            $updated = $this->repository->updateById((string) $session['account_id'], static function (array $current) use ($currentPassword, $hasPassword, $recentSocialProof, &$requested): array {
+                $passwordValid = $hasPassword
+                    && is_string($current['password_hash'] ?? null)
+                    && AccountPasswordPolicy::verify($currentPassword, $current['password_hash']);
+                if (($current['status'] ?? '') !== 'active' || (!$passwordValid && !$recentSocialProof)) {
                     return $current;
                 }
                 $current['status'] = 'deletion_requested';
@@ -334,6 +408,14 @@ final class AccountService
             'updated_at' => (string) ($account['updated_at'] ?? ''),
             'status' => (string) ($account['status'] ?? ''),
             'preferences' => is_array($account['preferences'] ?? null) ? $account['preferences'] : self::defaultPreferences(),
+            'has_password' => is_string($account['password_hash'] ?? null) && $account['password_hash'] !== '',
+            'social_identities' => array_values(array_map(
+                static fn(array $identity): array => [
+                    'provider' => (string) ($identity['provider'] ?? ''),
+                    'linked_at' => (string) ($identity['linked_at'] ?? ''),
+                ],
+                array_values(array_filter((array) ($account['social_identities'] ?? []), 'is_array'))
+            )),
         ];
     }
 
@@ -360,7 +442,7 @@ final class AccountService
         ];
     }
 
-    private static function newRecoveryCodes(): array
+    public static function newRecoveryCodes(): array
     {
         $codes = [];
         for ($index = 0; $index < self::RECOVERY_CODE_COUNT; $index++) {

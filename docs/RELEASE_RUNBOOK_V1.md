@@ -132,6 +132,36 @@ The public `public/health.php` endpoint is intentionally lightweight. It
 returns only liveness/readiness and release identity; detailed Doctor output
 stays in CLI/developer surfaces.
 
+### Social sign-in enablement and rollback
+
+Google and Facebook are independently disabled by default. Provider setup,
+exact callback URIs, app-review requirements, privacy boundaries, secret
+rotation, and real-provider acceptance are documented in the
+[`PRODUCTION_CONFIGURATION_REFERENCE.md`](PRODUCTION_CONFIGURATION_REFERENCE.md)
+social sign-in section. Production account routes remain closed by the current
+availability gate; setting provider flags alone does not open them. Do not
+enable a flag or change that gate without separate owner authorization and
+completed privacy, provider, human, staging, and hosted acceptance.
+
+Before any staging or hosted callback test, configure server, proxy, CDN, WAF,
+and APM logging so OAuth callback routes are recorded without query strings;
+redact authorization headers and request bodies, and keep HTTP debug tracing
+off. The callback query contains a short-lived authorization code and state.
+The application does not log those values and sends no-store headers, but host
+access-log behavior must be verified by the operator.
+
+The social identity addition is an additive account-record field stored in the
+existing private JSON credential file, independent of the JSON/SQLite learner
+data driver. New encrypted account backups use credential schema 2 and include
+linked identities; restore remains compatible with password-only schema-1
+archives. Back up the existing private account file with the authenticated
+application-wide procedure before a version change. Rollback must preserve the
+account file and use a version that understands schema-2 social identities.
+Older versions may not sign in a social-only account; where rollback is
+required, first restore a compatible release or use a separately verified
+password-enrollment/recovery process. Never strip unknown identity fields or
+replace live account storage with an older copy to work around a login issue.
+
 ### Isolated installation rehearsal
 
 Run this procedure on a supported PHP host with enough private disk for the
@@ -148,6 +178,7 @@ private paths:
 ```sh
 git status --short
 git rev-parse HEAD
+composer install --no-interaction --no-progress --prefer-dist
 php tools/release.php \
   --output=/private/staging/boardprep-candidate.zip \
   --evidence=/private/staging/boardprep-candidate.evidence.json

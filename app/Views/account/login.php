@@ -2,6 +2,7 @@
     <p class="eyebrow">Optional learner account</p>
     <h1>Sign in</h1>
     <p>Anonymous practice remains available without an account.</p>
+    <?php require __DIR__ . '/partials/social-buttons.php'; ?>
     <?php if (is_string($message ?? null) && $message !== ''): ?>
         <p class="alert <?= ($error ?? false) ? 'alert-danger' : 'alert-success' ?>" role="alert"><?= htmlspecialchars($message, ENT_QUOTES, 'UTF-8') ?></p>
     <?php endif; ?>
@@ -17,6 +18,7 @@
         </div>
         <button type="submit">Sign in</button>
     </form>
-    <p><a href="/account/recover">Recover an account with a saved recovery code</a></p>
-    <p><a href="/account/register">Create an account</a> · <a href="/">Continue anonymously</a></p>
+    <p><a href="/account/recover">Forgot password? Recover with a saved recovery code</a></p>
+    <p><a href="/account/register">Create an account</a> · <a href="/">Continue as guest</a></p>
+    <p class="account-policy-links"><a href="/privacy">Privacy notice</a> · <a href="/terms">Terms of Use</a></p>
 </section>

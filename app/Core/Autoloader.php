@@ -156,6 +156,11 @@ final class Autoloader
 
     public static function register(): void
     {
+        $composerAutoload = dirname(__DIR__, 2) . '/vendor/autoload.php';
+        if (is_file($composerAutoload)) {
+            require_once $composerAutoload;
+        }
+
         /*
          * Register the host autoloader first so BoardPrep-specific
          * Doctor classes override the generic Haya implementations.

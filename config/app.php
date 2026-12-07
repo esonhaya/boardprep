@@ -27,6 +27,20 @@ return [
         ),
     ],
 
+    'social_auth' => [
+        'origin' => Environment::get('APP_ORIGIN', ''),
+        'google' => [
+            'enabled' => strtolower(trim((string) Environment::get('BOARDPREP_GOOGLE_LOGIN_ENABLED', 'false'))) === 'true',
+            'client_id' => Environment::get('BOARDPREP_GOOGLE_CLIENT_ID', ''),
+            'client_secret' => Environment::get('BOARDPREP_GOOGLE_CLIENT_SECRET', ''),
+        ],
+        'facebook' => [
+            'enabled' => strtolower(trim((string) Environment::get('BOARDPREP_FACEBOOK_LOGIN_ENABLED', 'false'))) === 'true',
+            'app_id' => Environment::get('BOARDPREP_FACEBOOK_APP_ID', ''),
+            'app_secret' => Environment::get('BOARDPREP_FACEBOOK_APP_SECRET', ''),
+        ],
+    ],
+
     'database' => [
 
         'driver' => Environment::get('DB_DRIVER', 'json'),

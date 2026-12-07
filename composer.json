@@ -1,0 +1,22 @@
+{
+  "name": "boardprep/boardprep",
+  "description": "BoardPrep application runtime dependencies",
+  "type": "project",
+  "license": "proprietary",
+  "require": {
+    "php": "^8.1",
+    "ext-curl": "*",
+    "ext-json": "*",
+    "ext-openssl": "*",
+    "firebase/php-jwt": "^7.1",
+    "league/oauth2-client": "^2.9"
+  },
+  "config": {
+    "platform": {
+      "php": "8.1.0"
+    },
+    "sort-packages": true,
+    "optimize-autoloader": true,
+    "allow-plugins": {}
+  }
+}

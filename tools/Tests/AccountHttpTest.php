@@ -55,7 +55,7 @@ accountHttpAssert($noLinkRoute['status'] === 404 && $noRepeatLinkRoute['status']
 
 $registerPage = $http->request('GET', '/account/register', [], [], [], $cookieA);
 accountHttpAssert($registerPage['status'] === 200
-    && str_contains($registerPage['output'], 'Continue anonymously')
+    && str_contains($registerPage['output'], 'Continue as guest')
     && str_contains($registerPage['output'], 'does not send email'),
     'Registration page did not explain optional, non-email accounts. status=' . $registerPage['status'] . ' body=' . substr(strip_tags($registerPage['output']), 0, 220) . ' stderr=' . substr((string) ($registerPage['stderr'] ?? ''), 0, 400));
 $missingCsrf = $http->request('POST', '/account/register', [], [

@@ -112,6 +112,7 @@ if (!is_dir(dirname($output)) && !mkdir(dirname($output), 0777, true) && !is_dir
 
 $packageFiles = [
     '.env.example', 'LICENSE', 'README.md',
+    'composer.json', 'composer.lock', 'THIRD_PARTY_LICENSES.md',
     'docs/Batch444_Configuration_Runtime_Readiness.md',
     'docs/Batch449_Deployment_Production_Readiness.md',
     'docs/MVP_RELEASE_SCOPE.md', 'docs/RELEASE_CHECKLIST_v0.1.0.md',
@@ -121,7 +122,7 @@ $packageFiles = [
     'tools/doctor.php', 'tools/generate-study-pdfs.php',
     'tools/backup.php', 'tools/restore.php', 'tools/release.php', 'tools/db-migrate.php',
 ];
-$packageDirectories = ['app', 'bootstrap', 'config', 'database/migrations', 'public', 'routes', 'tools/Doctor'];
+$packageDirectories = ['app', 'bootstrap', 'config', 'database/migrations', 'public', 'routes', 'tools/Doctor', 'vendor'];
 $curatedStorage = [
     'storage/board-subjects.json', 'storage/boards.json', 'storage/blueprints.json',
     'storage/flashcard-exclusions.json', 'storage/let-specializations.json',

@@ -221,6 +221,8 @@ try {
     session_id(bin2hex(random_bytes(16)));
     session_start();
 
+    lifecycleAssert($repo->linkProviderIdentity($rawD['account_id'], 'google', 'synthetic-export-provider-subject', gmdate(DATE_ATOM)) === 'linked',
+        'Synthetic provider identity could not be linked for export/deletion coverage.');
     lifecycleAssert($accounts->signIn('batch693-d', $passwordD), 'Synthetic deletion account could not sign in.');
     $inventory = (new AccountDataInventoryService())->inspectAuthenticated();
     lifecycleAssert($inventory['collections']['quiz_attempts']['count'] === 2
@@ -246,6 +248,9 @@ try {
         && !isset($export['records']['question_issue_reports'][0]['user_id'])
         && !isset($export['records']['exam_drafts'][0]['active_quiz_session_id'])
         && !isset($export['account']['password_hash'], $export['account']['recovery_code_hashes'])
+        && ($export['account']['linked_identities'][0]['provider'] ?? null) === 'google'
+        && ($export['account']['linked_identities'][0]['subject'] ?? null) === 'synthetic-export-provider-subject'
+        && !str_contains(json_encode($export, JSON_THROW_ON_ERROR), 'access_token')
         && !str_contains(json_encode($export, JSON_THROW_ON_ERROR), 'synthetic-quiz-session-d1'),
         'Account export manifest or secret/session exclusions were incorrect.');
 
@@ -285,6 +290,8 @@ try {
     $tombstone = $repo->findById($rawD['account_id']);
     lifecycleAssert(!isset($tombstone['username'], $tombstone['password_hash'], $tombstone['recovery_code_hashes'], $tombstone['preferences']), 'Deletion tombstone retained credentials or profile data.');
     lifecycleAssert($repo->findByUsername('batch693-d') === null, 'Deleted account credentials remained discoverable by username.');
+    lifecycleAssert($repo->findByProviderIdentity('google', 'synthetic-export-provider-subject') === null,
+        'Account deletion left a linked provider identity discoverable.');
     lifecycleAssert(App::storage()->where('attempts', ['user_id' => $learnerD]) === []
         && App::storage()->where('weakness', ['user_id' => $learnerD]) === []
         && App::storage()->where('flashcard_state', ['user_id' => $learnerD]) === []

@@ -26,6 +26,44 @@
     margin-block: 1.25rem;
 }
 
+.social-auth-options {
+    display: grid;
+    gap: .65rem;
+    margin-block: 1.25rem;
+}
+
+.social-auth-button {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .75rem;
+    width: 100%;
+    min-height: 3rem;
+    padding: .65rem 1rem;
+    border: 1px solid #667085;
+    border-radius: .4rem;
+    background: #fff;
+    color: #202124;
+    font-weight: 650;
+    text-decoration: none;
+}
+
+.social-auth-button svg {
+    flex: 0 0 1.35rem;
+    width: 1.35rem;
+    height: 1.35rem;
+}
+
+.social-auth-button:hover { background: #f4f6f8; }
+.social-auth-button:focus-visible { outline: 3px solid #1a73e8; outline-offset: 3px; }
+.social-auth-facebook { border-color: #1877f2; background: #1877f2; color: #fff; }
+.social-auth-facebook:hover { background: #166fe5; }
+.social-auth-facebook:focus-visible { outline-color: #0b57d0; }
+.social-auth-note, .account-policy-links { color: #475467; font-size: .9rem; }
+.social-auth-divider { display: flex; align-items: center; gap: .65rem; color: #667085; font-size: .9rem; }
+.social-auth-divider::before, .social-auth-divider::after { content: ""; flex: 1; height: 1px; background: #d0d5dd; }
+
 .account-page .recovery-code-list {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
