@@ -158,6 +158,10 @@ try {
     }
 
     $manifest = json_decode((string) $packageArchive->getFromName($packageRoot . 'RELEASE_MANIFEST.json'), true, 512, JSON_THROW_ON_ERROR);
+    $deploymentProfile = json_decode((string) $packageArchive->getFromName($packageRoot . 'config/deployment-profile.json'), true, 512, JSON_THROW_ON_ERROR);
+    foreach ((array) ($deploymentProfile['runtime_metadata_seed_files'] ?? []) as $seedPath) {
+        $assert(is_string($seedPath) && isset($entriesOne[$packageRoot . $seedPath]), 'runtime metadata seed missing from release package: ' . (string) $seedPath);
+    }
     $head = trim((string) shell_exec('git -C ' . escapeshellarg($root) . ' rev-parse HEAD'));
     $assert(($manifest['release'] ?? null) === 'v1.0.1', 'release manifest version is incorrect');
     $assert(($manifest['product_version'] ?? null) === '1.0.1', 'product version is incorrect');

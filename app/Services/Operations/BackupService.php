@@ -32,6 +32,12 @@ final class BackupService
 
     private const SQLITE_BACKUP_FILE = 'sqlite/boardprep.sqlite';
 
+    /** @var list<string> JSON-backed mutable stores retained in SQLite mode. */
+    private const SQLITE_JSON_BACKUP_FILES = [
+        'blueprints.json',
+        'learner_notes.json',
+    ];
+
     /** @return array<string,mixed> */
     public static function create(string $root, string $output, bool $dryRun = false): array
     {
@@ -48,16 +54,19 @@ final class BackupService
         try {
             $files = [];
             $storagePath = self::storagePath($root);
-            if ($driver === 'json') {
+            if (in_array($driver, ['json', 'sqlite'], true)) {
                 $lockPath = $storagePath . '/.storage.lock';
                 $jsonLock = fopen($lockPath, 'c');
                 if ($jsonLock === false) {
-                    throw new RuntimeException('Unable to acquire a consistent JSON storage snapshot lock.');
+                    throw new RuntimeException('Unable to acquire a consistent JSON-backed storage snapshot lock.');
                 }
                 if (!flock($jsonLock, LOCK_SH)) {
-                    throw new RuntimeException('Unable to acquire a consistent JSON storage snapshot lock.');
+                    throw new RuntimeException('Unable to acquire a consistent JSON-backed storage snapshot lock.');
                 }
                 $jsonLockHeld = true;
+            }
+
+            if ($driver === 'json') {
                 foreach (self::JSON_BACKUP_FILES as $name) {
                     $source = $storagePath . '/' . $name;
                     if (!is_file($source)) continue;
@@ -80,6 +89,15 @@ final class BackupService
                     $files[] = ['source_path' => $destination, 'source' => 'sqlite/boardprep.sqlite', 'relative' => 'sqlite/boardprep.sqlite', 'bytes' => filesize($destination) ?: 0, 'sha256' => hash_file('sha256', $destination) ?: ''];
                 } else {
                     $files[] = ['source_path' => $source, 'source' => self::label($source, $root), 'relative' => 'sqlite/boardprep.sqlite', 'bytes' => filesize($source) ?: 0, 'sha256' => hash_file('sha256', $source) ?: ''];
+                }
+
+                // SQLite mode still routes blueprints and learner notes to
+                // the shared JSON storage backend. Keep its lock through
+                // enumeration, copy, manifest writing, and verification.
+                foreach (self::SQLITE_JSON_BACKUP_FILES as $name) {
+                    $source = $storagePath . '/' . $name;
+                    if (!is_file($source)) continue;
+                    $files[] = ['source_path' => $source, 'source' => self::label($source, $root), 'relative' => 'json/' . $name, 'bytes' => filesize($source) ?: 0, 'sha256' => hash_file('sha256', $source) ?: ''];
                 }
             } else {
                 throw new RuntimeException('Backup helper supports JSON and SQLite modes; MySQL requires a database-native backup.');
@@ -151,8 +169,11 @@ final class BackupService
             $errors[] = 'files';
             $files = [];
         }
-        $allowed = $mode === 'json' ? array_map(static fn (string $name): string => 'json/' . $name, self::JSON_BACKUP_FILES)
-            : ($mode === 'sqlite' ? [self::SQLITE_BACKUP_FILE] : []);
+        $allowed = $mode === 'json'
+            ? array_map(static fn (string $name): string => 'json/' . $name, self::JSON_BACKUP_FILES)
+            : ($mode === 'sqlite'
+                ? [self::SQLITE_BACKUP_FILE, ...array_map(static fn (string $name): string => 'json/' . $name, self::SQLITE_JSON_BACKUP_FILES)]
+                : []);
         $seen = [];
         foreach ($files as $file) {
             if (!is_array($file)) {

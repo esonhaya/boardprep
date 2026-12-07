@@ -68,7 +68,7 @@ final class AccountDataInventoryService
             'ownership_field' => 'user_id',
             'schema_version' => 1,
             'json_location' => 'APP_STORAGE_PATH/learner_notes.json',
-            'sqlite_location' => 'storage_records collection=learner_notes',
+            'sqlite_location' => 'APP_STORAGE_PATH/learner_notes.json (JSON-backed in both storage profiles)',
             'read_path' => 'LearnerNotesService::all and find',
             'write_path' => 'LearnerNotesService::save and delete',
             'export' => 'Included as private learner-authored plain text without internal user_id.',

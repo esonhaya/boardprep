@@ -90,6 +90,13 @@ try {
     file_put_contents($modeSource, 'sqlite-mode marker');
     $mustReject($modeRoot, 'sqlite/boardprep.sqlite', $modeSource, 'json');
 
+    $sqliteUnknownRoot = $temporary . '/sqlite-unknown-collection';
+    mkdir($sqliteUnknownRoot . '/backup', 0700, true);
+    mkdir($sqliteUnknownRoot . '/restore', 0700, true);
+    $sqliteUnknownSource = $sqliteUnknownRoot . '/unregistered.json';
+    file_put_contents($sqliteUnknownSource, 'unregistered SQLite sidecar');
+    $mustReject($sqliteUnknownRoot, 'json/custom.json', $sqliteUnknownSource, 'sqlite');
+
     $symlinkRoot = $temporary . '/symlink';
     mkdir($symlinkRoot . '/backup/json', 0700, true);
     mkdir($symlinkRoot . '/restore/nested/target', 0700, true);
@@ -170,6 +177,7 @@ try {
 
     $previousStorage = $_ENV['APP_STORAGE_PATH'] ?? null;
     $previousDriver = $_ENV['DB_DRIVER'] ?? null;
+    $previousSqlitePath = $_ENV['DB_SQLITE_PATH'] ?? null;
     $_ENV['APP_STORAGE_PATH'] = $lockStorage;
     $_ENV['DB_DRIVER'] = 'json';
     putenv('APP_STORAGE_PATH=' . $lockStorage);
@@ -210,6 +218,7 @@ try {
         if (!$serviceHasLock) usleep(1000);
     }
     $assert($serviceHasLock, 'BackupService did not open the isolated storage lock.');
+    usleep(100000); // Let the service acquire LOCK_SH before queuing LOCK_EX.
 
     $writerPid = pcntl_fork();
     if ($writerPid === -1) throw new RuntimeException('Unable to start the isolated competing writer.');
@@ -219,11 +228,13 @@ try {
         if ($handle === false) exit(2);
         file_put_contents($writerAttempting, 'attempting');
         if (!flock($handle, LOCK_EX)) exit(3);
-        // Give a completing service process time to publish its return marker.
-        // If the lock was released after hashing but before copying, this
-        // writer enters during the large copy and invalidates the manifest.
-        usleep(25000);
-        $phase = is_file($backupFinished) ? 'AFTER_BACKUP' : 'DURING_BACKUP';
+        // The service releases its lock while unwinding the successful return,
+        // just before the caller can publish the marker. Inspect the artifact
+        // itself so a scheduler delay cannot misclassify a completed backup.
+        $phase = is_file($lockBackup . '/backup-manifest.json')
+            && (BackupService::verify($root, $lockBackup)['status'] ?? '') === 'PASS'
+            ? 'AFTER_BACKUP'
+            : 'DURING_BACKUP';
         file_put_contents($writerAcquired, $phase);
         if ($phase === 'DURING_BACKUP') file_put_contents($attemptsPath, "[\"concurrent writer\"]\n");
         flock($handle, LOCK_UN);
@@ -248,6 +259,159 @@ try {
     $assert(BackupService::verify($root, $lockBackup)['status'] === 'PASS', 'Concurrent JSON backup did not verify.');
     $assert(hash_file('sha256', $lockBackup . '/json/attempts.json') === $initialHash, 'Concurrent writer changed the synthetic backup snapshot.');
 
+    // SQLite mode also stores blueprints and learner notes in JSON. Verify
+    // that they are included, restored to a fresh destination, and protected
+    // by the same shared lock for the full snapshot lifetime.
+    $sqliteRoot = $temporary . '/sqlite-profile';
+    $sqliteStorage = $sqliteRoot . '/storage';
+    $sqliteDatabase = $sqliteRoot . '/private/boardprep.sqlite';
+    mkdir($sqliteStorage, 0700, true);
+    mkdir(dirname($sqliteDatabase), 0700, true);
+    $sqlitePdo = new PDO('sqlite:' . $sqliteDatabase, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $sqlitePdo->exec('CREATE TABLE synthetic_attempts (id TEXT PRIMARY KEY, score INTEGER NOT NULL)');
+    $sqlitePdo->exec("INSERT INTO synthetic_attempts (id, score) VALUES ('synthetic-attempt-1', 4)");
+    $sqlitePdo = null;
+    $blueprintsPath = $sqliteStorage . '/blueprints.json';
+    $learnerNotesPath = $sqliteStorage . '/learner_notes.json';
+    file_put_contents($blueprintsPath, "{\"synthetic\":true}\n");
+    file_put_contents($learnerNotesPath, "[{\"id\":\"synthetic-note-1\",\"text\":\"fixture\"}]\n");
+    file_put_contents($sqliteStorage . '/attempts.json', "[\"must remain excluded in SQLite mode\"]\n");
+    $_ENV['APP_STORAGE_PATH'] = $sqliteStorage;
+    $_ENV['DB_DRIVER'] = 'sqlite';
+    $_ENV['DB_SQLITE_PATH'] = $sqliteDatabase;
+    putenv('APP_STORAGE_PATH=' . $sqliteStorage);
+    putenv('DB_DRIVER=sqlite');
+    putenv('DB_SQLITE_PATH=' . $sqliteDatabase);
+
+    $sqliteBackup = $sqliteRoot . '/backup';
+    $sqliteReport = BackupService::create($root, $sqliteBackup);
+    $assert(($sqliteReport['status'] ?? '') === 'PASS', 'SQLite application backup did not pass.');
+    $sqliteVerification = BackupService::verify($root, $sqliteBackup);
+    $assert(($sqliteVerification['status'] ?? '') === 'PASS', 'SQLite application backup did not verify.');
+    $sqliteFiles = [];
+    foreach ((array) ($sqliteVerification['manifest']['files'] ?? []) as $entry) {
+        if (is_array($entry) && is_string($entry['relative'] ?? null)) $sqliteFiles[$entry['relative']] = $entry;
+    }
+    $assert(isset($sqliteFiles['sqlite/boardprep.sqlite']), 'SQLite backup omitted the database snapshot.');
+    $assert(isset($sqliteFiles['json/blueprints.json'], $sqliteFiles['json/learner_notes.json']), 'SQLite backup omitted JSON-backed mutable state.');
+    $assert(!isset($sqliteFiles['json/attempts.json']), 'SQLite backup unexpectedly included a JSON collection owned by SQLite.');
+    $assert(($sqliteFiles['json/blueprints.json']['sha256'] ?? null) === hash_file('sha256', $blueprintsPath), 'SQLite backup blueprint hash differs from its source.');
+    $assert(($sqliteFiles['json/learner_notes.json']['sha256'] ?? null) === hash_file('sha256', $learnerNotesPath), 'SQLite backup learner-note hash differs from its source.');
+
+    $sqliteRestore = $sqliteRoot . '/restore-fresh';
+    $sqliteRestoreReport = BackupService::restore($root, $sqliteBackup, $sqliteRestore);
+    $assert(($sqliteRestoreReport['status'] ?? '') === 'PASS', 'SQLite application snapshot did not restore to a fresh destination.');
+    $assert(hash_file('sha256', $sqliteRestore . '/blueprints.json') === hash_file('sha256', $blueprintsPath), 'Restored SQLite profile blueprint state differs from the source.');
+    $assert(hash_file('sha256', $sqliteRestore . '/learner_notes.json') === hash_file('sha256', $learnerNotesPath), 'Restored SQLite profile learner notes differ from the source.');
+    $restoredPdo = new PDO('sqlite:' . $sqliteRestore . '/boardprep.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    $integrity = (string) $restoredPdo->query('PRAGMA integrity_check')->fetchColumn();
+    $restoredAttempt = $restoredPdo->query("SELECT score FROM synthetic_attempts WHERE id = 'synthetic-attempt-1'")->fetchColumn();
+    $assert($integrity === 'ok' && (int) $restoredAttempt === 4, 'Restored SQLite database failed integrity or record checks.');
+    $restoredPdo = null;
+
+    $sqliteLock = fopen($sqliteStorage . '/.storage.lock', 'c');
+    $assert($sqliteLock !== false && flock($sqliteLock, LOCK_EX | LOCK_NB), 'SQLite shared storage lock was not released after successful backup.');
+    flock($sqliteLock, LOCK_UN);
+    fclose($sqliteLock);
+
+    // A malformed synthetic SQLite source forces an exception after the
+    // shared JSON lock has been acquired; the finally path must release it.
+    $badDatabase = $sqliteRoot . '/private/invalid.sqlite';
+    file_put_contents($badDatabase, 'synthetic invalid sqlite database');
+    $_ENV['DB_SQLITE_PATH'] = $badDatabase;
+    putenv('DB_SQLITE_PATH=' . $badDatabase);
+    try {
+        BackupService::create($root, $sqliteRoot . '/failed-backup');
+        throw new RuntimeException('Malformed SQLite database unexpectedly produced a backup.');
+    } catch (RuntimeException $exception) {
+        $assert(str_contains($exception->getMessage(), 'consistent SQLite backup'), 'Malformed database failed for an unrelated reason.');
+    }
+    $failureLock = fopen($sqliteStorage . '/.storage.lock', 'c');
+    $assert($failureLock !== false && flock($failureLock, LOCK_EX | LOCK_NB), 'SQLite shared storage lock was not released after backup failure.');
+    flock($failureLock, LOCK_UN);
+    fclose($failureLock);
+
+    // Compete with a writer while the SQLite backup copies a larger JSON
+    // sidecar. The shared lock must remain held until verification completes.
+    $_ENV['DB_SQLITE_PATH'] = $sqliteDatabase;
+    putenv('DB_SQLITE_PATH=' . $sqliteDatabase);
+    $notesHandle = fopen($learnerNotesPath, 'wb');
+    if ($notesHandle === false) throw new RuntimeException('Unable to create the synthetic SQLite lock fixture.');
+    fwrite($notesHandle, '[');
+    for ($index = 0; $index < 16; $index++) fwrite($notesHandle, str_repeat(' ', 1024 * 1024));
+    fwrite($notesHandle, "]\n");
+    fclose($notesHandle);
+    $sqliteInitialHash = hash_file('sha256', $learnerNotesPath);
+    $sqliteConcurrentBackup = $sqliteRoot . '/concurrent-backup';
+    $sqliteLockPath = $sqliteStorage . '/.storage.lock';
+    $sqliteGate = fopen($sqliteLockPath, 'c');
+    if ($sqliteGate === false || !flock($sqliteGate, LOCK_SH)) throw new RuntimeException('Unable to prepare the isolated SQLite snapshot gate.');
+    $sqliteFinished = $sqliteRoot . '/sqlite-backup-finished';
+    $sqliteFailed = $sqliteRoot . '/sqlite-backup-failed';
+    $sqliteWriterAttempting = $sqliteRoot . '/sqlite-writer-attempting';
+    $sqliteWriterAcquired = $sqliteRoot . '/sqlite-writer-acquired';
+    $sqliteServicePid = pcntl_fork();
+    if ($sqliteServicePid === -1) throw new RuntimeException('Unable to start the isolated SQLite backup process.');
+    if ($sqliteServicePid === 0) {
+        fclose($sqliteGate);
+        try {
+            $report = BackupService::create($root, $sqliteConcurrentBackup);
+            if (($report['status'] ?? '') !== 'PASS') throw new RuntimeException('SQLite BackupService returned a non-PASS result.');
+            file_put_contents($sqliteFinished, 'finished');
+            exit(0);
+        } catch (Throwable $exception) {
+            file_put_contents($sqliteFailed, $exception->getMessage());
+            exit(1);
+        }
+    }
+    $sqliteServiceHasLock = false;
+    $sqliteLockDeadline = microtime(true) + 10;
+    while (microtime(true) < $sqliteLockDeadline && !$sqliteServiceHasLock) {
+        foreach (glob('/proc/' . $sqliteServicePid . '/fd/*') ?: [] as $descriptor) {
+            if (readlink($descriptor) === $sqliteLockPath) {
+                $sqliteServiceHasLock = true;
+                break;
+            }
+        }
+        if (!$sqliteServiceHasLock) usleep(1000);
+    }
+    $assert($sqliteServiceHasLock, 'SQLite BackupService did not open the shared storage lock.');
+    usleep(100000); // Let the service acquire LOCK_SH before queuing LOCK_EX.
+
+    $sqliteWriterPid = pcntl_fork();
+    if ($sqliteWriterPid === -1) throw new RuntimeException('Unable to start the isolated SQLite sidecar writer.');
+    if ($sqliteWriterPid === 0) {
+        fclose($sqliteGate);
+        $handle = fopen($sqliteLockPath, 'c');
+        if ($handle === false) exit(2);
+        file_put_contents($sqliteWriterAttempting, 'attempting');
+        if (!flock($handle, LOCK_EX)) exit(3);
+        $phase = is_file($sqliteConcurrentBackup . '/backup-manifest.json')
+            && (BackupService::verify($root, $sqliteConcurrentBackup)['status'] ?? '') === 'PASS'
+            ? 'AFTER_BACKUP'
+            : 'DURING_BACKUP';
+        file_put_contents($sqliteWriterAcquired, $phase);
+        if ($phase === 'DURING_BACKUP') file_put_contents($learnerNotesPath, '["concurrent writer"]' . PHP_EOL);
+        flock($handle, LOCK_UN);
+        fclose($handle);
+        exit(0);
+    }
+    $sqliteAttemptDeadline = microtime(true) + 10;
+    while (!is_file($sqliteWriterAttempting) && microtime(true) < $sqliteAttemptDeadline) usleep(1000);
+    $assert(is_file($sqliteWriterAttempting), 'SQLite sidecar writer did not begin its lock attempt.');
+    flock($sqliteGate, LOCK_UN);
+    fclose($sqliteGate);
+    $sqliteFinishDeadline = microtime(true) + 20;
+    while (!is_file($sqliteFinished) && !is_file($sqliteFailed) && microtime(true) < $sqliteFinishDeadline) usleep(1000);
+    $sqliteServiceWait = pcntl_waitpid($sqliteServicePid, $sqliteServiceStatus);
+    $sqliteWriterWait = pcntl_waitpid($sqliteWriterPid, $sqliteWriterStatus);
+    $assert($sqliteServiceWait === $sqliteServicePid && pcntl_wifexited($sqliteServiceStatus) && pcntl_wexitstatus($sqliteServiceStatus) === 0,
+        'Concurrent SQLite backup failed: ' . (is_file($sqliteFailed) ? (string) file_get_contents($sqliteFailed) : 'service timeout or abnormal exit'));
+    $assert($sqliteWriterWait === $sqliteWriterPid && pcntl_wifexited($sqliteWriterStatus) && pcntl_wexitstatus($sqliteWriterStatus) === 0, 'Concurrent SQLite sidecar writer failed.');
+    $assert((string) file_get_contents($sqliteWriterAcquired) === 'AFTER_BACKUP', 'SQLite JSON sidecar lock was released before backup verification completed.');
+    $assert(BackupService::verify($root, $sqliteConcurrentBackup)['status'] === 'PASS', 'Concurrent SQLite application snapshot did not verify.');
+    $assert(hash_file('sha256', $sqliteConcurrentBackup . '/json/learner_notes.json') === $sqliteInitialHash, 'Concurrent writer changed the SQLite profile JSON sidecar snapshot.');
+
     if ($previousStorage === null) {
         unset($_ENV['APP_STORAGE_PATH']);
         putenv('APP_STORAGE_PATH');
@@ -262,8 +426,15 @@ try {
         $_ENV['DB_DRIVER'] = $previousDriver;
         putenv('DB_DRIVER=' . $previousDriver);
     }
+    if ($previousSqlitePath === null) {
+        unset($_ENV['DB_SQLITE_PATH']);
+        putenv('DB_SQLITE_PATH');
+    } else {
+        $_ENV['DB_SQLITE_PATH'] = $previousSqlitePath;
+        putenv('DB_SQLITE_PATH=' . $previousSqlitePath);
+    }
 
-    echo "[PASS] Backup verification rejects unsafe paths; JSON snapshot locking blocks concurrent writes through copy and integrity verification.\n";
+    echo "[PASS] Backup verification rejects unsafe paths; JSON and SQLite-backed snapshots lock JSON state through copy and verification, and SQLite recovery preserves synthetic database and sidecar state.\n";
 } finally {
     if (isset($gateLock) && is_resource($gateLock)) {
         @flock($gateLock, LOCK_UN);

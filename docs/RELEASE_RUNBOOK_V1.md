@@ -166,11 +166,14 @@ logs, or backup output.
 Create a private production environment from `.env.example`, using synthetic
 storage only. For the default JSON profile, the extracted canonical content
 may remain in that package's private `storage/`; let the application initialize
-empty mutable collections there. For a separate `APP_STORAGE_PATH`, copy only
-the canonical files named by `config/deployment-profile.json` from this same
-package, then use a new private directory for mutable state. Do not point the
-test at any existing learner data. For SQLite, set a fresh `DB_SQLITE_PATH`
-and run the documented migration/preflight path with `pdo_sqlite` present.
+empty mutable collections there. For a separate `APP_STORAGE_PATH`, copy the
+canonical files and `runtime_metadata_seed_files` named by
+`config/deployment-profile.json` from this same package, then use a new private
+directory for mutable state. `board-subjects.json` is required for board-scoped
+exam selection; `blueprints.json` seeds weighted exam configuration and is
+subsequently captured as mutable state. Do not point the test at any existing
+learner data. For SQLite, set a fresh `DB_SQLITE_PATH` and run the documented
+migration/preflight path with `pdo_sqlite` present.
 
 With the variables supplied by the private shell environment (or a private
 `.env`), run from the extracted package root:
@@ -339,18 +342,21 @@ the recovery set and record its owner-controlled custody separately.
 | Recovery component | Recovery source | Boundary |
 |---|---|---|
 | Exact source revision, canonical academic data, code, and required public assets | The verified release package and its build evidence | The package is built from committed Git state and excludes `.git`, runtime data, private configuration, and genuine learner records. |
+| Board/subject and initial blueprint metadata | `runtime_metadata_seed_files` from the exact release package | Reconstruct these files in a fresh `APP_STORAGE_PATH`; restore the mutable blueprint snapshot over the package seed when present. |
 | JSON mutable collections, including examination history and drafts | `tools/backup.php` manifest and copied collection files | The JSON shared lock covers enumeration, hashing, copying, manifest writing, and created-backup verification. Restore into a fresh directory. |
-| SQLite mutable collections | `tools/backup.php` using `PRAGMA wal_checkpoint(FULL)` and `VACUUM INTO` | Quiesce application writes while collecting the full recovery set. Verify the restored database separately. MySQL is unsupported. |
+| SQLite mutable collections and JSON-backed runtime stores | `tools/backup.php` using `PRAGMA wal_checkpoint(FULL)` and `VACUUM INTO`, plus locked snapshots of `blueprints.json` and `learner_notes.json` | Quiesce application writes while collecting the coordinated recovery set. Verify the restored database and JSON files separately. MySQL is unsupported. |
 | Private synthetic account state | The synthetic `storage/private/learner-accounts/accounts.json` file, copied separately | It is outside the application-wide mutable-state snapshot. Do not include PHP session files, session IDs, or active authorizations. |
 | Runtime configuration and secrets | A synthetic runtime configuration in the encrypted test set; actual production settings and secrets are restored separately from the owner-approved secret store | Never place real credentials or private encryption material in a package, repository, public path, or test report. The GnuPG recovery passphrase is held separately. |
 | Cryptographic key material | The application-wide archive uses a separately held GnuPG passphrase; the Sodium account-only archive derives its key from its own passphrase | No application-wide private key is included in the mutable-state snapshot. Establish real key custody and recovery access separately with the owner. |
 | PHP sessions, logs, caches, and provider configuration | Recreated, invalidated, or restored through the provider's controlled process | They are not part of the BoardPrep mutable-state snapshot. MySQL and provider-managed logs/backups require their own supported procedures. |
 
 For a rehearsal, first build one release package from a clean checkout of the
-exact candidate SHA. In a fresh isolated copy, initialize representative
-synthetic mutable records and, if testing accounts, one synthetic learner
-account. For JSON, stop writers before creating the snapshot; for SQLite,
-quiesce writes and let the snapshot tool checkpoint and copy the database.
+exact candidate SHA. In a fresh isolated copy, initialize the exact release's
+canonical content and runtime metadata seeds, representative synthetic
+mutable records, and, if testing accounts, one synthetic learner account. For
+JSON, stop writers before creating the snapshot; for SQLite, quiesce writes and
+let the snapshot tool checkpoint and copy the database plus JSON-backed
+mutable files.
 Copy the package, package build-evidence JSON, mutable snapshot, synthetic
 runtime configuration, and synthetic account file (when present) into one
 owner-only recovery-set directory. Record the package SHA, snapshot manifest

@@ -84,12 +84,17 @@ storage, SQLite's parent, and the PHP session path. Never use world-writable
 permissions. Record measured disk and inode capacity with the provider; the
 application does not define a production data-growth estimate.
 
-`APP_STORAGE_PATH` contains both private canonical content and, in JSON mode,
-mutable collections. If it points outside the package, copy the canonical
-files named by `config/deployment-profile.json` from the same approved release
-package. Do not copy mutable state from another environment into a new
-installation. In SQLite mode, configure and protect both the JSON content
-path and the separate SQLite file.
+`APP_STORAGE_PATH` contains private canonical content, runtime metadata, and
+JSON-backed mutable collections. If it points outside the package, copy both
+the canonical files and `runtime_metadata_seed_files` named by
+`config/deployment-profile.json` from the same approved release package.
+`board-subjects.json` supplies board scope used by exam selection. Seed
+`blueprints.json` from the package for first installation; its later mutable
+state is captured in the application-wide snapshot. Restore mutable state only
+from the matching recovery set, never from another environment. SQLite mode
+still keeps `blueprints.json` and `learner_notes.json` in JSON storage, so its
+application-wide snapshot must include them as well as the SQLite database.
+Configure and protect both the JSON content path and the separate SQLite file.
 
 ## Web server, HTTPS, and request boundaries
 

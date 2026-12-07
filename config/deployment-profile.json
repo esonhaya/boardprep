@@ -38,6 +38,10 @@
         "storage/taxonomy/topics.json",
         "storage/taxonomy/concepts.json"
     ],
+    "runtime_metadata_seed_files": [
+        "storage/board-subjects.json",
+        "storage/blueprints.json"
+    ],
     "study_resources": {
         "lesson_registry": "storage/study-lessons.json",
         "generated_pdf_directory": "public/study-resources",
