@@ -37,7 +37,7 @@ $removeTree = static function (string $directory) use (&$removeTree): void {
     rmdir($directory);
 };
 
-$run = static function (string $command, string $workingDirectory, ?array $environment = null): string {
+$runOutcome = static function (string $command, string $workingDirectory, ?array $environment = null): array {
     $descriptor = [
         0 => ['file', '/dev/null', 'r'],
         1 => ['pipe', 'w'],
@@ -52,6 +52,11 @@ $run = static function (string $command, string $workingDirectory, ?array $envir
     fclose($pipes[1]);
     fclose($pipes[2]);
     $exitCode = proc_close($process);
+    return [$exitCode, $stdout, $stderr];
+};
+
+$run = static function (string $command, string $workingDirectory, ?array $environment = null) use ($runOutcome): string {
+    [$exitCode, $stdout, $stderr] = $runOutcome($command, $workingDirectory, $environment);
     if ($exitCode !== 0) {
         throw new RuntimeException("Release command failed ({$exitCode}): {$stdout}\n{$stderr}");
     }
@@ -67,8 +72,14 @@ $assert = static function (bool $condition, string $message): void {
 if (!mkdir($temporary, 0777, true)) {
     throw new RuntimeException('Unable to create release test workspace.');
 }
+$workingTreeVendorProbe = $root . '/vendor/.boardprep-working-tree-vendor-probe-' . bin2hex(random_bytes(4));
+$workingTreeVendorProbeCreated = false;
 
 try {
+    if (is_dir($root . '/vendor')) {
+        $workingTreeVendorProbeCreated = file_put_contents($workingTreeVendorProbe, 'UNTRACKED_VENDOR_MUST_NOT_ENTER_RELEASE') !== false;
+        $assert($workingTreeVendorProbeCreated, 'working-tree vendor source probe could not be created');
+    }
     $releaseTool = $root . '/tools/release.php';
     $php = escapeshellarg(PHP_BINARY) . ' -d memory_limit=1024M';
     $tool = escapeshellarg($releaseTool);
@@ -100,6 +111,10 @@ try {
     [$shaTwo, $entriesTwo] = $inspectPackage($packageTwo);
     $assert(is_string($shaOne) && $shaOne === $shaTwo, 'repeated package builds differ byte-for-byte');
     $assert($entriesOne === $entriesTwo, 'normalized package inventories differ');
+    if ($workingTreeVendorProbeCreated && is_file($workingTreeVendorProbe)) {
+        $assert(unlink($workingTreeVendorProbe), 'working-tree vendor source probe could not be removed after packaging');
+        $workingTreeVendorProbeCreated = false;
+    }
 
     $packageArchive = new ZipArchive();
     $assert($packageArchive->open($packageTwo) === true, 'verified package cannot be reopened');
@@ -139,6 +154,8 @@ try {
         $relative = substr($name, strlen($packageRoot));
         $assert(!str_contains($relative, '.git/'), 'Git metadata entered package');
         $assert(!str_starts_with($relative, '.env') || $relative === '.env.example', 'local environment file entered package');
+        $assert(!str_contains(strtolower($relative), 'auth.json') && !str_contains(strtolower($relative), 'composer-cache'), 'Composer credentials or cache entered package');
+        $assert(!str_starts_with($relative, 'vendor/.boardprep-working-tree-vendor-probe-'), 'arbitrary working-tree vendor contents entered package');
         $assert(!str_starts_with($relative, 'tools/Tests/'), 'test tooling entered production package');
         $assert(!str_contains($relative, 'doctor-report') && !str_contains($relative, 'doctor-manual'), 'diagnostic report entered package');
         $assert(!in_array($relative, ['storage/attempts.json', 'storage/exam-drafts.json', 'storage/weakness.json', 'storage/question-statistics.json', 'storage/flashcard_state.json', 'storage/learner-question-reports.json', 'storage/learner_notes.json', 'boardprep.zip'], true), "local runtime artifact entered package: {$relative}");
@@ -175,6 +192,25 @@ try {
     $assert(($manifest['release'] ?? null) === 'v1.0.1', 'release manifest version is incorrect');
     $assert(($manifest['product_version'] ?? null) === '1.0.1', 'product version is incorrect');
     $assert(($manifest['release_commit'] ?? null) === $head, 'release manifest commit does not match HEAD');
+    $runtimeDependencies = (array) ($manifest['runtime_dependencies'] ?? []);
+    $lockedPackages = json_decode((string) file_get_contents($root . '/composer.lock'), true, 512, JSON_THROW_ON_ERROR)['packages'] ?? [];
+    $assert(($runtimeDependencies['installation'] ?? '') === 'Composer install --no-dev from committed composer.lock', 'runtime dependency installation provenance is missing');
+    $assert(($runtimeDependencies['composer_json_sha256'] ?? null) === hash_file('sha256', $root . '/composer.json'), 'package dependency manifest does not fingerprint the committed composer.json');
+    $assert(($runtimeDependencies['composer_lock_sha256'] ?? null) === hash_file('sha256', $root . '/composer.lock'), 'package dependency manifest does not fingerprint the committed composer.lock');
+    $assert(($runtimeDependencies['locked_package_count'] ?? null) === count($lockedPackages)
+        && ($runtimeDependencies['installed_package_count'] ?? null) === count($lockedPackages), 'package dependency identities do not match the locked production package count');
+    $assert(($runtimeDependencies['platform_requirements'] ?? '') === 'PASS'
+        && ($runtimeDependencies['social_auth_autoload'] ?? '') === 'PASS', 'runtime dependency platform or social autoload verification is missing');
+    foreach ((array) ($runtimeDependencies['packages'] ?? []) as $package) {
+        $assert(is_array($package) && in_array($package['name'] ?? '', array_column($lockedPackages, 'name'), true), 'installed package is not present in composer.lock');
+        $assert(($package['license_files'] ?? []) !== [], 'locked third-party license file list is empty');
+        foreach ((array) ($package['license_files'] ?? []) as $licensePath) {
+            $assert(isset($entriesOne[$packageRoot . $licensePath]), 'locked third-party license is absent from package: ' . (string) $licensePath);
+        }
+    }
+    foreach (['vendor/autoload.php', 'vendor/composer/autoload_real.php', 'vendor/composer/installed.json'] as $autoloadFile) {
+        $assert(isset($entriesOne[$packageRoot . $autoloadFile]), 'Composer runtime file missing from package: ' . $autoloadFile);
+    }
     $packagedQuestions = json_decode((string) $packageArchive->getFromName($packageRoot . 'storage/questions.json'), true, 512, JSON_THROW_ON_ERROR);
     $packagedBoards = json_decode((string) $packageArchive->getFromName($packageRoot . 'storage/boards.json'), true, 512, JSON_THROW_ON_ERROR);
     $packagedEligibility = json_decode((string) $packageArchive->getFromName($packageRoot . 'storage/question-eligibility.json'), true, 512, JSON_THROW_ON_ERROR);
@@ -288,7 +324,75 @@ PHP;
     $assert(($integrity['warnings']['duplicate_taxonomy_ids'] ?? []) === [], 'packaged integrity duplicate taxonomy IDs changed');
     $assert(($portfolio['status'] ?? null) === 'PASS_WITH_JUSTIFIED_EXCLUSIONS', 'packaged portfolio status changed');
 
+    $socialRuntimeCode = <<<'PHP'
+require 'app/Core/Autoloader.php';
+App\Core\Autoloader::register();
+foreach ([
+    Firebase\JWT\JWK::class,
+    Firebase\JWT\JWT::class,
+    GuzzleHttp\Client::class,
+    League\OAuth2\Client\Provider\GenericProvider::class,
+    App\Services\Accounts\SocialOAuthClient::class,
+] as $class) {
+    if (!class_exists($class)) throw new RuntimeException('Missing packaged social authentication class: ' . $class);
+}
+$provider = new App\Services\Accounts\GoogleOAuthProvider([
+    'clientId' => 'boardprep-synthetic-client',
+    'clientSecret' => 'synthetic-secret',
+    'redirectUri' => 'https://example.test/account/social/google/callback',
+    'urlAuthorize' => 'https://accounts.google.com/o/oauth2/v2/auth',
+    'urlAccessToken' => 'https://oauth2.googleapis.com/token',
+    'urlResourceOwnerDetails' => 'https://openidconnect.googleapis.com/v1/userinfo',
+    'scopes' => ['openid', 'email'],
+    'scopeSeparator' => ' ',
+    'pkceMethod' => League\OAuth2\Client\Provider\GenericProvider::PKCE_METHOD_S256,
+]);
+$url = $provider->getAuthorizationUrl(['state' => 'synthetic-state', 'nonce' => 'synthetic-nonce']);
+$parts = parse_url($url);
+parse_str((string) ($parts['query'] ?? ''), $query);
+if (($parts['scheme'] ?? '') !== 'https'
+    || ($parts['host'] ?? '') !== 'accounts.google.com'
+    || ($query['client_id'] ?? '') !== 'boardprep-synthetic-client'
+    || !str_contains((string) ($query['scope'] ?? ''), 'openid')
+    || empty($query['code_challenge'])
+    || isset($query['approval_prompt'])) {
+    throw new RuntimeException('Packaged Google OAuth provider did not produce its expected synthetic PKCE request.');
+}
+echo "PACKAGED_SOCIAL_AUTH_RUNTIME=PASS\n";
+PHP;
+    $socialRuntime = $run($php . ' -r ' . escapeshellarg($socialRuntimeCode), $extractedRoot, $packageEnvironment);
+    $assert(str_contains($socialRuntime, 'PACKAGED_SOCIAL_AUTH_RUNTIME=PASS'), 'packaged social authentication runtime dependencies did not execute');
+
+    $failComposer = $temporary . '/composer-missing-dependency';
+    file_put_contents($failComposer, "#!/bin/sh\ncase \"\$1\" in\n  --version) echo 'Composer version 2.11.3'; exit 0 ;;\n  validate) echo 'composer.json is valid'; exit 0 ;;\n  install) echo 'locked dependency unavailable'; exit 23 ;;\n  *) exit 2 ;;\nesac\n");
+    chmod($failComposer, 0700);
+    $failureEnvironment = $packageEnvironment;
+    $failureEnvironment['BOARDPREP_COMPOSER_BINARY'] = $failComposer;
+    $missingPackage = $temporary . '/missing-dependency.zip';
+    [$missingStatus, $missingStdout, $missingStderr] = $runOutcome(
+        $php . ' ' . escapeshellarg($releaseTool) . ' --output=' . escapeshellarg($missingPackage),
+        $root,
+        $failureEnvironment
+    );
+    $assert($missingStatus !== 0 && str_contains($missingStdout . $missingStderr, 'Composer install failed'), 'missing locked dependency did not fail closed');
+    $assert(!is_file($missingPackage) && !is_file($missingPackage . '.evidence.json'), 'missing dependency emitted a package or build evidence');
+
+    $incompleteComposer = $temporary . '/composer-incomplete-install';
+    file_put_contents($incompleteComposer, "#!/bin/sh\ncase \"\$1\" in\n  --version) echo 'Composer version 2.11.3'; exit 0 ;;\n  validate) echo 'composer.json is valid'; exit 0 ;;\n  install) mkdir -p vendor/composer; printf '%s\\n' '{\"packages\":[]}' > vendor/composer/installed.json; printf '%s\\n' '<?php return true;' > vendor/autoload.php; exit 0 ;;\n  check-platform-reqs) echo 'platform requirements satisfied'; exit 0 ;;\n  *) exit 2 ;;\nesac\n");
+    chmod($incompleteComposer, 0700);
+    $incompleteEnvironment = $packageEnvironment;
+    $incompleteEnvironment['BOARDPREP_COMPOSER_BINARY'] = $incompleteComposer;
+    $incompletePackage = $temporary . '/incomplete-dependency-package.zip';
+    [$incompleteStatus, $incompleteStdout, $incompleteStderr] = $runOutcome(
+        $php . ' ' . escapeshellarg($releaseTool) . ' --output=' . escapeshellarg($incompletePackage),
+        $root,
+        $incompleteEnvironment
+    );
+    $assert($incompleteStatus !== 0 && str_contains($incompleteStdout . $incompleteStderr, 'Installed production package set does not exactly match composer.lock'), 'incomplete Composer installation was not rejected');
+    $assert(!is_file($incompletePackage) && !is_file($incompletePackage . '.evidence.json'), 'incomplete dependency installation emitted a package or build evidence');
+
     echo "[PASS] deterministic production package, inventory, extraction, and packaged integrity verified\n";
 } finally {
+    if ($workingTreeVendorProbeCreated && is_file($workingTreeVendorProbe)) @unlink($workingTreeVendorProbe);
     $removeTree($temporary);
 }

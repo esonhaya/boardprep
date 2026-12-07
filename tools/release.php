@@ -36,9 +36,13 @@ foreach (array_slice($argv, 1) as $argument) {
 
 function releaseFail(string $message): never
 {
-    fwrite(STDERR, '[FAIL] ' . $message . PHP_EOL);
-    exit(1);
+    throw new RuntimeException($message);
 }
+
+set_exception_handler(static function (Throwable $exception): void {
+    fwrite(STDERR, '[FAIL] ' . $exception->getMessage() . PHP_EOL);
+    exit(1);
+});
 
 function releaseRemoveTree(string $directory): void
 {
@@ -59,6 +63,190 @@ function releaseRemoveTree(string $directory): void
     rmdir($directory);
 }
 
+/** @return list<string> */
+function releaseComposerCommand(): array
+{
+    $binary = trim((string) (getenv('BOARDPREP_COMPOSER_BINARY') ?: 'composer'));
+    if ($binary === '') {
+        releaseFail('Composer executable is not configured.');
+    }
+
+    if (str_contains($binary, DIRECTORY_SEPARATOR)) {
+        $resolved = realpath($binary);
+        if ($resolved === false || !is_file($resolved) || !is_readable($resolved)) {
+            releaseFail('Configured Composer executable is missing or unreadable.');
+        }
+        if (strtolower(pathinfo($resolved, PATHINFO_EXTENSION)) === 'phar') {
+            return [PHP_BINARY, $resolved];
+        }
+        return [$resolved];
+    }
+
+    return [$binary];
+}
+
+/**
+ * Run Composer with no credentials or global configuration and keep output
+ * outside the package tree. A caller-provided cache remains outside staging.
+ *
+ * @param list<string> $baseCommand
+ * @param list<string> $arguments
+ * @param array<string,string> $environment
+ */
+function releaseRunComposer(
+    array $baseCommand,
+    array $arguments,
+    string $workingDirectory,
+    array $environment,
+    string $temporary,
+    string $step
+): string {
+    $stdoutPath = $temporary . '/composer-' . $step . '.stdout';
+    $stderrPath = $temporary . '/composer-' . $step . '.stderr';
+    $process = proc_open(
+        array_merge($baseCommand, $arguments),
+        [
+            0 => ['file', '/dev/null', 'r'],
+            1 => ['file', $stdoutPath, 'w'],
+            2 => ['file', $stderrPath, 'w'],
+        ],
+        $pipes,
+        $workingDirectory,
+        $environment
+    );
+    if (!is_resource($process)) {
+        releaseFail("Unable to start Composer {$step}.");
+    }
+    $exitCode = proc_close($process);
+    $stdout = is_file($stdoutPath) ? (string) file_get_contents($stdoutPath) : '';
+    $stderr = is_file($stderrPath) ? (string) file_get_contents($stderrPath) : '';
+    if ($exitCode !== 0) {
+        $detail = trim($stdout . "\n" . $stderr);
+        releaseFail("Composer {$step} failed ({$exitCode})" . ($detail !== '' ? ":\n{$detail}" : '.'));
+    }
+    return trim($stdout . "\n" . $stderr);
+}
+
+/** @return array{packages:list<array{name:string,version:string,reference:string,license_files:list<string>}>,license_files:list<string>,lock_content_hash:string} */
+function releaseVerifyComposerInstall(string $tree): array
+{
+    $composerJsonPath = $tree . '/composer.json';
+    $composerLockPath = $tree . '/composer.lock';
+    $installedPath = $tree . '/vendor/composer/installed.json';
+    $autoloadPath = $tree . '/vendor/autoload.php';
+    foreach ([$composerJsonPath, $composerLockPath, $installedPath, $autoloadPath] as $requiredPath) {
+        if (!is_file($requiredPath)) {
+            releaseFail('Locked production dependency installation is incomplete: ' . substr($requiredPath, strlen($tree) + 1));
+        }
+    }
+
+    try {
+        $composer = json_decode((string) file_get_contents($composerJsonPath), true, 512, JSON_THROW_ON_ERROR);
+        $lock = json_decode((string) file_get_contents($composerLockPath), true, 512, JSON_THROW_ON_ERROR);
+        $installed = json_decode((string) file_get_contents($installedPath), true, 512, JSON_THROW_ON_ERROR);
+    } catch (Throwable $exception) {
+        releaseFail('Composer metadata is invalid: ' . $exception->getMessage());
+    }
+    if (!is_array($composer) || !is_array($lock) || !is_array($installed)
+        || !is_array($lock['packages'] ?? null) || !is_array($installed['packages'] ?? null)) {
+        releaseFail('Composer metadata does not contain the expected lock and installed package records.');
+    }
+
+    $locked = [];
+    foreach ($lock['packages'] as $package) {
+        if (!is_array($package) || !is_string($package['name'] ?? null) || !is_string($package['version'] ?? null)) {
+            releaseFail('Composer lock contains an invalid production package record.');
+        }
+        $name = strtolower($package['name']);
+        if (isset($locked[$name])) releaseFail('Composer lock contains a duplicate package: ' . $name);
+        $locked[$name] = $package;
+    }
+    if ($locked === []) releaseFail('Composer lock has no production packages to install.');
+
+    $installedByName = [];
+    foreach ($installed['packages'] as $package) {
+        if (!is_array($package) || !is_string($package['name'] ?? null) || !is_string($package['version'] ?? null)) {
+            releaseFail('Composer installed metadata contains an invalid package record.');
+        }
+        $name = strtolower($package['name']);
+        if (isset($installedByName[$name])) releaseFail('Composer installed duplicate package metadata: ' . $name);
+        $installedByName[$name] = $package;
+    }
+    if (array_keys($locked) !== array_keys($installedByName)) {
+        $lockedNames = array_keys($locked);
+        $installedNames = array_keys($installedByName);
+        sort($lockedNames, SORT_STRING);
+        sort($installedNames, SORT_STRING);
+        if ($lockedNames !== $installedNames) {
+            releaseFail('Installed production package set does not exactly match composer.lock.');
+        }
+    }
+
+    $packages = [];
+    $licenseFiles = [];
+    foreach ($locked as $name => $lockPackage) {
+        $installedPackage = $installedByName[$name] ?? null;
+        if (!is_array($installedPackage) || $installedPackage['version'] !== $lockPackage['version']) {
+            releaseFail('Installed package version does not match composer.lock: ' . $name);
+        }
+        $lockedReference = (string) ($lockPackage['dist']['reference'] ?? $lockPackage['source']['reference'] ?? '');
+        $installedReference = (string) ($installedPackage['dist']['reference'] ?? $installedPackage['source']['reference'] ?? '');
+        if ($lockedReference !== '' && $installedReference !== $lockedReference) {
+            releaseFail('Installed package reference does not match composer.lock: ' . $name);
+        }
+        if (preg_match('/\A[a-z0-9_.-]+\/[a-z0-9_.-]+\z/i', $name) !== 1) {
+            releaseFail('Composer package name cannot be safely mapped into vendor/: ' . $name);
+        }
+
+        $packageDirectory = $tree . '/vendor/' . $name;
+        if (!is_dir($packageDirectory)) releaseFail('Installed package directory is missing: ' . $name);
+        $packageLicenses = [];
+        foreach (['LICENSE', 'LICENSE.md', 'LICENSE.txt', 'COPYING', 'COPYING.txt'] as $licenseName) {
+            if (is_file($packageDirectory . '/' . $licenseName)) {
+                $relative = 'vendor/' . $name . '/' . $licenseName;
+                $packageLicenses[] = $relative;
+                $licenseFiles[] = $relative;
+            }
+        }
+        if (($lockPackage['license'] ?? []) !== [] && $packageLicenses === []) {
+            releaseFail('Locked third-party license text is missing for package: ' . $name);
+        }
+        $packages[] = [
+            'name' => $name,
+            'version' => (string) $lockPackage['version'],
+            'reference' => $lockedReference,
+            'license_files' => $packageLicenses,
+        ];
+    }
+
+    $vendorDirectory = realpath($tree . '/vendor');
+    if ($vendorDirectory === false) releaseFail('Composer vendor directory cannot be resolved.');
+    require_once $autoloadPath;
+    $runtimeClasses = [
+        'Firebase\\JWT\\JWK',
+        'Firebase\\JWT\\JWT',
+        'GuzzleHttp\\Client',
+        'League\\OAuth2\\Client\\Provider\\GenericProvider',
+    ];
+    foreach ($runtimeClasses as $class) {
+        if (!class_exists($class)) releaseFail('Required social authentication runtime class cannot be loaded: ' . $class);
+        $reflection = new ReflectionClass($class);
+        $classFile = $reflection->getFileName();
+        $realClassFile = is_string($classFile) ? realpath($classFile) : false;
+        if ($realClassFile === false || !str_starts_with($realClassFile, $vendorDirectory . DIRECTORY_SEPARATOR)) {
+            releaseFail('Social authentication runtime class did not load from the isolated Composer install: ' . $class);
+        }
+    }
+
+    usort($packages, static fn(array $a, array $b): int => $a['name'] <=> $b['name']);
+    sort($licenseFiles, SORT_STRING);
+    return [
+        'packages' => $packages,
+        'license_files' => $licenseFiles,
+        'lock_content_hash' => (string) ($lock['content-hash'] ?? ''),
+    ];
+}
+
 function releaseFiles(string $source, array $files, array $directories): array
 {
     $paths = $files;
@@ -71,6 +259,9 @@ function releaseFiles(string $source, array $files, array $directories): array
             new RecursiveDirectoryIterator($base, FilesystemIterator::SKIP_DOTS)
         );
         foreach ($iterator as $item) {
+            if ($item->isLink()) {
+                releaseFail('Release source contains an unexpected symlink: ' . $item->getPathname());
+            }
             if ($item->isFile()) {
                 $paths[] = ltrim(str_replace('\\', '/', substr($item->getPathname(), strlen($source))), '/');
             }
@@ -122,7 +313,8 @@ $packageFiles = [
     'tools/doctor.php', 'tools/generate-study-pdfs.php',
     'tools/backup.php', 'tools/restore.php', 'tools/release.php', 'tools/db-migrate.php',
 ];
-$packageDirectories = ['app', 'bootstrap', 'config', 'database/migrations', 'public', 'routes', 'tools/Doctor', 'vendor'];
+$packageDirectories = ['app', 'bootstrap', 'config', 'database/migrations', 'public', 'routes', 'tools/Doctor'];
+$runtimePackageDirectories = array_merge($packageDirectories, ['vendor']);
 $curatedStorage = [
     'storage/board-subjects.json', 'storage/boards.json', 'storage/blueprints.json',
     'storage/flashcard-exclusions.json', 'storage/let-specializations.json',
@@ -186,7 +378,65 @@ try {
     }
     $tree = $source . '/BoardPrep_v' . $productVersion . '_' . $shortHead;
 
-    $includedFiles = releaseFiles($tree, $packageFiles, $packageDirectories);
+    $composerJsonHash = hash_file('sha256', $tree . '/composer.json');
+    $composerLockHash = hash_file('sha256', $tree . '/composer.lock');
+    if (!is_string($composerJsonHash) || !is_string($composerLockHash)) {
+        releaseFail('Committed Composer manifest and lockfile must be present in the release source tree.');
+    }
+    if (file_exists($tree . '/vendor')) {
+        releaseFail('Git archive unexpectedly included a vendor directory before dependency installation.');
+    }
+
+    $composerHome = $temporary . '/composer-home';
+    $composerCache = $temporary . '/composer-cache';
+    if (!mkdir($composerHome, 0700, true) || !mkdir($composerCache, 0700, true)) {
+        releaseFail('Unable to create isolated Composer configuration and cache directories.');
+    }
+    $composerEnvironment = getenv();
+    if (!is_array($composerEnvironment)) $composerEnvironment = [];
+    unset($composerEnvironment['COMPOSER']);
+    $composerEnvironment['COMPOSER_HOME'] = $composerHome;
+    $composerEnvironment['COMPOSER_CACHE_DIR'] = $composerCache;
+    $composerEnvironment['COMPOSER_AUTH'] = '{}';
+    $composerEnvironment['COMPOSER_NO_INTERACTION'] = '1';
+    $composerEnvironment['COMPOSER_ALLOW_SUPERUSER'] = '1';
+    $composerCommand = releaseComposerCommand();
+    $composerVersionOutput = releaseRunComposer($composerCommand, ['--version'], $tree, $composerEnvironment, $temporary, 'version');
+    if (preg_match('/Composer version[^\r\n]*/', $composerVersionOutput, $composerVersionMatch) !== 1) {
+        releaseFail('Composer did not report a recognizable version.');
+    }
+    $composerVersion = trim($composerVersionMatch[0]);
+    releaseRunComposer(
+        $composerCommand,
+        ['validate', '--strict', '--no-check-publish'],
+        $tree,
+        $composerEnvironment,
+        $temporary,
+        'validate'
+    );
+    releaseRunComposer(
+        $composerCommand,
+        ['install', '--no-dev', '--no-interaction', '--no-progress', '--prefer-dist', '--no-scripts', '--no-plugins', '--optimize-autoloader'],
+        $tree,
+        $composerEnvironment,
+        $temporary,
+        'install'
+    );
+    releaseRunComposer(
+        $composerCommand,
+        ['check-platform-reqs', '--no-dev'],
+        $tree,
+        $composerEnvironment,
+        $temporary,
+        'platform'
+    );
+    if (!hash_equals($composerJsonHash, (string) hash_file('sha256', $tree . '/composer.json'))
+        || !hash_equals($composerLockHash, (string) hash_file('sha256', $tree . '/composer.lock'))) {
+        releaseFail('Composer changed committed dependency manifests during the package build.');
+    }
+    $dependencyInstallation = releaseVerifyComposerInstall($tree);
+
+    $includedFiles = releaseFiles($tree, $packageFiles, $runtimePackageDirectories);
     $includedFiles = releaseFiles(
         $tree,
         $includedFiles,
@@ -201,6 +451,14 @@ try {
     }
     $includedFiles = array_values(array_unique($includedFiles));
     sort($includedFiles, SORT_STRING);
+    foreach ($includedFiles as $path) {
+        $lowerPath = strtolower(str_replace('\\', '/', $path));
+        if (($path !== '.env.example'
+                && preg_match('~(?:^|/)(?:auth\.json|credentials?(?:\.[^/]*)?|private[-_]?key(?:\.[^/]*)?|\.env(?:\.[^/]*)?)(?:/|$)~', $lowerPath) === 1)
+            || str_contains($lowerPath, '/composer-cache/')) {
+            releaseFail('Credential, private-key, environment, or Composer cache path is not allowed in a release package: ' . $path);
+        }
+    }
 
     $questions = json_decode((string) file_get_contents($tree . '/storage/questions.json'), true, 512, JSON_THROW_ON_ERROR);
     $boards = json_decode((string) file_get_contents($tree . '/storage/boards.json'), true, 512, JSON_THROW_ON_ERROR);
@@ -263,8 +521,21 @@ try {
         'release_commit' => $head,
         'build_commit' => $head,
         'release_commit_short' => $shortHead,
-        'source' => 'git committed tree',
+        'source' => 'git committed tree plus --no-dev composer.lock installation',
         'source_commit_date' => $commitDate,
+        'runtime_dependencies' => [
+            'installation' => 'Composer install --no-dev from committed composer.lock',
+            'composer_version' => $composerVersion,
+            'composer_json_sha256' => $composerJsonHash,
+            'composer_lock_sha256' => $composerLockHash,
+            'lock_content_hash' => $dependencyInstallation['lock_content_hash'],
+            'locked_package_count' => count($dependencyInstallation['packages']),
+            'installed_package_count' => count($dependencyInstallation['packages']),
+            'packages' => $dependencyInstallation['packages'],
+            'license_files' => $dependencyInstallation['license_files'],
+            'platform_requirements' => 'PASS',
+            'social_auth_autoload' => 'PASS',
+        ],
         'supported_release_profiles' => ['JSON', 'SQLite'],
         'mysql_release_status' => 'NOT_CLAIMED',
         'canonical_questions' => count(is_array($questions) ? $questions : []),
@@ -334,6 +605,7 @@ try {
             'study_pdfs' => ['count' => $manifest['study_pdfs']['count'], 'manifest_sha256' => $manifest['study_pdfs']['manifest_sha256']],
             'static_asset_count' => count($staticAssets),
         ],
+        'runtime_dependencies' => $manifest['runtime_dependencies'],
         'environment_classification' => 'LOCAL_PACKAGE_BUILD',
         'deployment_status' => 'NOT_DEPLOYED',
         'hosted_verification' => 'NOT_RUN_BY_PACKAGE_BUILDER',
