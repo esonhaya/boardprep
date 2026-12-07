@@ -868,6 +868,37 @@
             "verification_endpoint": "https://api.github.com/repos/esonhaya/boardprep/actions/runs/47670184188",
             "api_response_sha256": "03429aef37d51aa4e94b91d06f1b213260f5546f7c8361f46567737857dda4f4",
             "registered_at": "2026-12-06T16:14:32+00:00"
+        },
+        {
+            "run_id": 47730763424,
+            "run_attempt": 1,
+            "repository": "esonhaya/boardprep",
+            "workflow_id": 353180279,
+            "workflow_path": ".github/workflows/browser-acceptance.yml",
+            "workflow_name": "Browser acceptance",
+            "event": "push",
+            "branch": "batch-754-browser-acceptance-infrastructure",
+            "head_sha": "440047af86f5dad07af33a00fb54069b469b8eeb",
+            "run_status": "completed",
+            "workflow_conclusion": "success",
+            "workflow_created_at": "2026-12-07T01:42:32Z",
+            "workflow_completed_at": "2026-12-07T01:52:49Z",
+            "run_url": "https://github.com/esonhaya/boardprep/actions/runs/47730763424",
+            "jobs": [
+                {
+                    "id": 146339363639,
+                    "name": "browser",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "started_at": "2026-12-07T01:42:34Z",
+                    "completed_at": "2026-12-07T01:52:49Z"
+                }
+            ],
+            "verification_status": "VERIFIED",
+            "verification_source": "GITHUB_ACTIONS_API",
+            "verification_endpoint": "https://api.github.com/repos/esonhaya/boardprep/actions/runs/47730763424",
+            "api_response_sha256": "e8198d7fa5502bd6e07a0c54ac645ceba4765e7ebf8a48ad535fceb10c4ad195",
+            "registered_at": "2026-12-07T01:58:42+00:00"
         }
     ]
 }

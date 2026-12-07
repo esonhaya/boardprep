@@ -329,6 +329,76 @@ package, owner-approved environment/secrets, canonical source assets, provider
 logs/session policy, and working encryption-key access. Current automation
 does not establish those provider-side procedures.
 
+### Synthetic encrypted application-wide recovery rehearsal
+
+This is a coordinated recovery set, not a replacement backup subsystem. Run it
+only in private temporary directories with synthetic data. It does not access
+or overwrite an existing installation. Keep the encryption passphrase outside
+the recovery set and record its owner-controlled custody separately.
+
+| Recovery component | Recovery source | Boundary |
+|---|---|---|
+| Exact source revision, canonical academic data, code, and required public assets | The verified release package and its build evidence | The package is built from committed Git state and excludes `.git`, runtime data, private configuration, and genuine learner records. |
+| JSON mutable collections, including examination history and drafts | `tools/backup.php` manifest and copied collection files | The JSON shared lock covers enumeration, hashing, copying, manifest writing, and created-backup verification. Restore into a fresh directory. |
+| SQLite mutable collections | `tools/backup.php` using `PRAGMA wal_checkpoint(FULL)` and `VACUUM INTO` | Quiesce application writes while collecting the full recovery set. Verify the restored database separately. MySQL is unsupported. |
+| Private synthetic account state | The synthetic `storage/private/learner-accounts/accounts.json` file, copied separately | It is outside the application-wide mutable-state snapshot. Do not include PHP session files, session IDs, or active authorizations. |
+| Runtime configuration and secrets | A synthetic runtime configuration in the encrypted test set; actual production settings and secrets are restored separately from the owner-approved secret store | Never place real credentials or private encryption material in a package, repository, public path, or test report. The GnuPG recovery passphrase is held separately. |
+| Cryptographic key material | The application-wide archive uses a separately held GnuPG passphrase; the Sodium account-only archive derives its key from its own passphrase | No application-wide private key is included in the mutable-state snapshot. Establish real key custody and recovery access separately with the owner. |
+| PHP sessions, logs, caches, and provider configuration | Recreated, invalidated, or restored through the provider's controlled process | They are not part of the BoardPrep mutable-state snapshot. MySQL and provider-managed logs/backups require their own supported procedures. |
+
+For a rehearsal, first build one release package from a clean checkout of the
+exact candidate SHA. In a fresh isolated copy, initialize representative
+synthetic mutable records and, if testing accounts, one synthetic learner
+account. For JSON, stop writers before creating the snapshot; for SQLite,
+quiesce writes and let the snapshot tool checkpoint and copy the database.
+Copy the package, package build-evidence JSON, mutable snapshot, synthetic
+runtime configuration, and synthetic account file (when present) into one
+owner-only recovery-set directory. Record the package SHA, snapshot manifest
+hashes, storage mode, source SHA, and file counts in a non-secret inventory.
+
+Use GnuPG's established AES-256 authenticated-encryption mode. The following
+commands use a disposable passphrase file only; never put that file in the
+recovery set or a report:
+
+```sh
+umask 077
+openssl rand -base64 48 > "$KEY_FILE"
+chmod 600 "$KEY_FILE"
+tar -C "$RECOVERY_SET" -cf "$PLAINTEXT_ARCHIVE" .
+gpg --batch --yes --no-symkey-cache --pinentry-mode loopback \
+  --passphrase-file "$KEY_FILE" --symmetric --cipher-algo AES256 \
+  --force-aead --output "$ENCRYPTED_ARCHIVE" "$PLAINTEXT_ARCHIVE"
+sha256sum "$ENCRYPTED_ARCHIVE"
+```
+
+Use a wrong synthetic key and a separately truncated or altered encrypted
+copy; both decryptions must exit unsuccessfully. Decrypt the intact artifact
+with the original synthetic key into a new private directory. Verify its
+checksum and authenticated decryption before listing or extracting the archive.
+Check that the archive contains only the expected relative paths. Extract into
+a fresh directory with `tar --no-same-owner --no-same-permissions`; do not
+extract an untrusted archive or follow a path outside that directory.
+
+Reconstruct the exact package and canonical content from the included release
+package. Restore mutable JSON or SQLite state with `tools/restore.php` into a
+fresh destination and verify the manifest or SQLite integrity result. Add the
+separately captured synthetic account file with owner-only permissions. If the
+JSON release package and snapshot both contain `blueprints.json`, keep the
+verified mutable snapshot copy when adding canonical files. Apply the included
+synthetic runtime configuration only to the isolated test; retrieve actual
+production secrets and provider settings separately through approved custody.
+Check ownership and narrow permissions, start the restored application, and
+verify health, static assets, all ten board entry routes, timed and untimed
+examination start/submit/result behavior, account sign-in, and expected
+production account-route restrictions. Stop the server cleanly. Compare the
+source fixture's hashes and record counts before and after. Remove only the
+newly created synthetic plaintext, passphrase, and temporary restore trees;
+retain a redacted result summary and checksums.
+
+This rehearsal measures one synthetic recovery operation. It does not establish
+provider recovery, a production backup schedule, key custody, or the proposed
+RPO/RTO. The proposals remain owner decisions.
+
 ### Recovery objectives (proposal only)
 
 - **Proposed RPO:** at most 24 hours only if the owner approves and the

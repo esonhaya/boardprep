@@ -26,6 +26,10 @@ Keep `AUTOMATED_STATUS` and `HUMAN_STATUS` separate. `HUMAN_ACCEPTANCE=NOT_RUN`
 while any required human case is `NOT_RUN`, `HUMAN_FAIL`, `BLOCKED`, or
 `NOT_APPLICABLE`.
 
+Record `OVERALL_HUMAN_ACCEPTANCE=HUMAN_PASS` only when all twelve required cases
+are `HUMAN_PASS`; use `HUMAN_FAIL` if any required case fails, `BLOCKED` if a
+required case cannot be run, and `NOT_RUN` while evidence is incomplete.
+
 ## Prepare a test session
 
 For the automated prerequisite, check the latest GitHub Release Gates run and
@@ -120,10 +124,45 @@ TalkBack acceptance, or WCAG conformance.
 
 MVP-06 uses five questions because that is the smallest count exposed by the
 settings page; older instructions to start a three-question quiz did not match
-the UI. The browser automation targets five mobile/tablet emulations:
-`320x568`, `360x800`, `390x844`, `412x915`, and `768x1024`; its desktop project
-uses `1366x768`. These are desktop-browser emulations. Record the phone's actual
-viewport separately; they are not physical Android test results.
+the UI. The browser automation targets six mobile/tablet emulations:
+`320x568`, `360x800`, `390x844`, `430x932`, `412x915`, and `768x1024`; its
+desktop project uses `1366x768`. These are desktop-browser emulations. Record
+the phone's actual viewport separately; they are not physical Android test
+results.
+
+## Recommended human run order
+
+1. **Desktop examination:** use an owner-approved staging site or isolated
+   local installation of the exact candidate SHA, with a new anonymous browser
+   session. Run MVP-01 through MVP-10: choose a board and subject, configure
+   and complete five-question practice, verify score denominator and review,
+   then complete both timed and untimed exam simulations. Refresh an active
+   draft, revisit results, retry once, and confirm the earlier result remains
+   unchanged.
+2. **Keyboard and semantics:** with the same fresh synthetic session, use only
+   Tab, Shift+Tab, Enter, and Space through setup, questions, result review,
+   flashcards, and privacy controls. Record the observed focus order, labels,
+   validation, and status messages for MVP-12. If a human-operated screen
+   reader is available, record its name/version and observed behavior; do not
+   infer this from Chromium's accessibility tree.
+3. **Physical Android:** run the guided loopback preview on the phone in Chrome
+   using the steps above. Record the actual device, OS, browser, portrait
+   viewport, touch use, narrow layouts, long question/answer content, and any
+   overflow for MVP-11. Use TalkBack only when a tester operates it directly.
+4. **Account lifecycle, only in an authorized nonproduction environment:** use
+   two disposable synthetic accounts. Register, sign in/out, and save a draft
+   and attempt for account A. In a separate browser context for account B,
+   request A's history and draft and confirm neither is disclosed or changed.
+   For A, change the password in one session and confirm its second session is
+   invalidated; test one recovery code and confirm a used code cannot be reused.
+   Export A only after password confirmation, then delete only this synthetic
+   account and confirm account B remains intact. Do not expose recovery codes,
+   passwords, exports, or session values in evidence. In production, confirm
+   account routes remain unavailable and public registration remains disabled.
+5. **Privacy and evidence:** inspect the data and privacy controls and their
+   stated limits. Do not infer that application deletion removes provider
+   logs or backups. Record only sanitized pass/fail observations and evidence
+   references; leave every unattempted case `NOT_RUN`.
 
 ## Canonical MVP acceptance checklist
 
@@ -143,8 +182,17 @@ bounded assertions; they do not substitute for the listed human judgment.
 | MVP-08 | Active attempt with one answer submitted | Refresh, use browser Back/Forward, revisit the question, and retry Submit/Finish only when the UI offers a safe action | Session resume, duplicate/stale action protection, and lifecycle recovery | `AUTOMATED_STATUS=AUTOMATED_PASS` | Active state recovers or gives a clear safe return without a duplicate attempt | Lost/corrupt state, accidental duplicate, or unrecoverable dead end | `HUMAN_STATUS=NOT_RUN` |
 | MVP-09 | Completed attempt; browser history available | Use Back to revisit a stale question/result action; inspect unavailable-content recovery | Stale action revalidation, invalid-action alert, and safe recovery route | `AUTOMATED_STATUS=AUTOMATED_PASS` | Stale action is rejected safely with a clear recovery path | Stale request changes history/progress or creates a false result | `HUMAN_STATUS=NOT_RUN` |
 | MVP-10 | Fresh isolated session; no content edits | Request the no-match LET topic, open invalid quiz action, and inspect empty flashcard review | Empty flashcard state, invalid-action alert, 404 recovery, and short-pool safeguards | `AUTOMATED_STATUS=AUTOMATED_PASS` | Clear recovery is offered; no blank, stale, or fabricated quiz appears | Blank/error detail, wrong-board content, or no way back to valid choices | `HUMAN_STATUS=NOT_RUN` |
-| MVP-11 | Android phone; portrait | Open Exams, Study, Practice, Flashcards, a completed Result, History, Progress, and Privacy; tap menu, answer choices, buttons, and deletion confirmation | Five mobile/tablet viewport targets plus desktop, page overflow, clipped controls, primary target sizing, and privacy controls | `AUTOMATED_STATUS=BLOCKED` | No clipped primary control or unexpected horizontal page scroll; touch actions are controllable | Clipping, overlap, accidental submit, or unusable touch target | `HUMAN_STATUS=NOT_RUN` |
-| MVP-12 | Keyboard available; learner page | Use keyboard through navigation, quiz settings/choices, answer submission, flashcards, and privacy confirmation; inspect focus, labels, headings, and errors | Chromium focus visibility, browser DOM roles/names, form labels, and status/error semantics | `AUTOMATED_STATUS=BLOCKED` | Focus order and announcements are understandable; controls work with the available input method | Keyboard trap, invisible focus, unlabeled control, or silent validation failure | `HUMAN_STATUS=NOT_RUN` |
+| MVP-11 | Android phone; portrait | Open Exams, Study, Practice, Flashcards, a completed Result, History, Progress, and Privacy; tap menu, answer choices, buttons, and deletion confirmation | Six mobile/tablet viewport targets plus desktop, page overflow, clipped controls, primary target sizing, and privacy controls | `AUTOMATED_STATUS=AUTOMATED_PASS` | No clipped primary control or unexpected horizontal page scroll; touch actions are controllable | Clipping, overlap, accidental submit, or unusable touch target | `HUMAN_STATUS=NOT_RUN` |
+| MVP-12 | Keyboard available; learner page | Use keyboard through navigation, quiz settings/choices, answer submission, flashcards, and privacy confirmation; inspect focus, labels, headings, and errors | Chromium focus visibility, browser DOM roles/names, form labels, and status/error semantics | `AUTOMATED_STATUS=AUTOMATED_PASS` | Focus order and announcements are understandable; controls work with the available input method | Keyboard trap, invisible focus, unlabeled control, or silent validation failure | `HUMAN_STATUS=NOT_RUN` |
+
+**Batch 776 automated record:** Browser Acceptance run
+[47730763424](https://github.com/esonhaya/boardprep/actions/runs/47730763424)
+tested SHA `440047af86f5dad07af33a00fb54069b469b8eeb`; all 131 executable
+checks passed, with nine expected skips and no failures or flaky tests. Its
+Chromium checks update only `AUTOMATED_STATUS`, including narrow-screen touch
+targets, B716/B717 responsive overflow, keyboard focus, and semantics. They do
+not change any `HUMAN_STATUS`; all twelve cases remain `NOT_RUN` until a tester
+records an actual observation.
 
 ## Recording a human run
 
@@ -156,8 +204,10 @@ tester records the observations and evidence references there.
 Before testing, record the exact application commit SHA, UTC start time, device
 model, operating-system version, browser name/version, actual viewport size,
 and whether the fixture is a fresh anonymous session or a disposable
-nonproduction account. Do not record a real learner identity. An alias is
-optional; leave it blank when not needed.
+nonproduction account. Record a tester identity reference in the private
+owner-controlled run record; use a non-identifying alias in shared evidence.
+Do not record a real learner identity in the repository. An alias is optional;
+leave it blank when not needed.
 
 For each attempted case, capture only:
 
@@ -196,6 +246,7 @@ RUN_ID=
 APPLICATION_COMMIT_SHA=
 START_UTC=
 END_UTC=
+TESTER_IDENTITY_REF= (required in owner-controlled private record)
 TESTER_ALIAS_OPTIONAL=
 DEVICE_MODEL=
 OS_VERSION=
@@ -206,6 +257,7 @@ CASE_MVP_01=NOT_RUN|HUMAN_PASS|HUMAN_FAIL|BLOCKED
 CASE_MVP_01_EVIDENCE_REF=
 ... repeat CASE_MVP_02 through CASE_MVP_12 only for cases actually attempted ...
 SCREEN_READER_AND_VERSION=NOT_USED|<observed name and version>
+OVERALL_HUMAN_ACCEPTANCE=NOT_RUN|HUMAN_PASS|HUMAN_FAIL|BLOCKED
 UNREDACTED_PRIVATE_ARTIFACTS_STORED_OUTSIDE_REPOSITORY=YES|NO
 ```
 
@@ -285,7 +337,7 @@ BROWSER_ACCEPTANCE=BROWSER_BLOCKED
 BROWSER_REASON=Termux Node reports android/arm64; Playwright Chromium does not support this runtime.
 ANDROID_ALTERNATIVE=Android Chrome, Brave, and PI Browser packages are installed, but ADB/DevTools and usable UI automation are unavailable to Termux.
 PREFLIGHT=Node loopback PASS; local server shutdown PASS; driver, Chromium launch, browser navigation, and browser shutdown BLOCKED.
-MOBILE_VIEWPORTS=320x568,360x800,390x844,412x915,768x1024; not rendered in this environment
+MOBILE_VIEWPORTS=320x568,360x800,390x844,412x915,768x1024; not rendered in this historical Batch 699 environment
 DESKTOP_VIEWPORT=1366x768; not rendered in this environment
 SCREENSHOTS=0; CONSOLE_ERRORS=NOT_CAPTURED
 PHYSICAL_ANDROID=NOT_RUN; HUMAN_ACCEPTANCE=NOT_RUN
