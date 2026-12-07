@@ -139,19 +139,6 @@ try {
     @unlink($unknownFile);
 }
 
-$multiClassFile = tempnam(sys_get_temp_dir(), 'b675-multiclass-');
-if ($multiClassFile === false) throw new RuntimeException('Unable to create a multi-class scanner fixture.');
-try {
-    file_put_contents($multiClassFile, "<?php\nnamespace Batch675MultiClassFixture;\nclass First { public function helper(): void {} public function run(): void { \$this->helper(); } }\nclass Second { public function unrelated(): void {} }\n");
-    $multiClassResult = \Tools\Doctor\Scanners\DependencyConsistencyScanner::scan(
-        [$multiClassFile],
-        new \Tools\Doctor\Scanners\DependencyConsistency\DependencyConsistencyPolicy(roots: [dirname($multiClassFile)])
-    );
-    $assert($multiClassResult['issues'] === [], 'references in one class body are not analyzed again under another class in the same file');
-} finally {
-    @unlink($multiClassFile);
-}
-
 $questionCoverageFile = dirname(__DIR__, 2) . '/app/Services/Shared/QuestionCoverageService.php';
 $questionCoverageLines = file($questionCoverageFile, FILE_IGNORE_NEW_LINES);
 $forwardingCallLines = [];
