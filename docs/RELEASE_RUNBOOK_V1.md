@@ -254,6 +254,18 @@ storing it away from the host; keep encryption material under separately
 approved custody. Do not expose the backup or encryption key in a web path or
 tracked file.
 
+For a complete application recovery, preserve private account records as a
+separate component: `APP_STORAGE_PATH/private/learner-accounts/accounts.json`.
+`tools/backup.php` does not include that file. Keep it out of the release
+package and include it only in the same externally authenticated-encrypted
+recovery set as the release package and mutable-state snapshot, or in a
+separately approved encrypted artifact. Restore it into a fresh
+`private/learner-accounts/` directory with owner-only access; the application
+recreates lock files. Account password and recovery-code hashes are sensitive
+even though they are not plaintext credentials. A complete set also needs
+owner-managed runtime configuration and private key material from the approved
+secret store; neither belongs in the package or this repository.
+
 An individual learner export is a portability file, not a backup. The Sodium
 encrypted account backup covers one private account and its account recovery
 state; it is not the application-wide database or a complete deployment
@@ -309,7 +321,10 @@ operator approves reopening. Restore into a private isolated directory first.
 4. Restore mutable storage into a new private destination. Restore `.env` and
    any private key material only from the separately managed approved secret
    store. Restore the exact application release and canonical assets from the
-   release package recorded with the backup.
+   release package recorded with the backup. Separately restore
+   `private/learner-accounts/accounts.json` from the encrypted recovery set
+   into the fresh external storage path; do not expect `tools/backup.php` to
+   contain account records.
 5. Verify owner/group and narrow permissions for app storage, SQLite parent,
    PHP session path, logs, and backup locations. Confirm the actual document
    root cannot serve any private path.
