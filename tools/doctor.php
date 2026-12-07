@@ -329,20 +329,15 @@ $simulate = in_array(
 );
 
 if ($simulate) {
-    \Tools\Doctor\Project\BoardPrep\Simulation\SimulationStorageFixture::activate(dirname(__DIR__));
+    if (count($arguments) !== 1) {
+        fwrite(STDERR, "--simulate cannot be combined with other options.\n");
+        exit(2);
+    }
+
+    exit(SimulationCommand::run());
 }
 
 $result = (new DoctorRunner())->run();
 (new V2ConsoleWriter())->write($result);
-
-if ($simulate) {
-    $simulationExit = SimulationCommand::run();
-    $overallExit = $result->failCount() > 0 ? 1 : $simulationExit;
-    if ($overallExit !== 0) {
-        $_ENV['BOARDPREP_KEEP_SIMULATION_FIXTURES'] = '1';
-        putenv('BOARDPREP_KEEP_SIMULATION_FIXTURES=1');
-    }
-    exit($overallExit);
-}
 
 exit($result->failCount() > 0 ? 1 : 0);

@@ -44,6 +44,9 @@ if (!is_array($simulatorEnvironment)) {
 // Match the bounded 1 GiB Doctor release-runner budget so memory pressure does
 // not turn an otherwise successful isolation check into a false P0 finding.
 $simulatorEnvironment['APP_MEMORY_LIMIT'] = '1024M';
+// Force the simulator to allocate its own disposable storage/session fixture;
+// never inherit a caller's APP_STORAGE_PATH into this repository-isolation run.
+unset($simulatorEnvironment['APP_STORAGE_PATH'], $simulatorEnvironment['APP_SESSION_PATH']);
 $process = proc_open(
     [PHP_BINARY, '-d', 'memory_limit=1024M', $root . '/tools/doctor.php', '--simulate'],
     [
@@ -66,7 +69,11 @@ $stderr = (string) file_get_contents($stderrPath);
 if (
     $exitCode !== 0
     || $before !== $after
+    || !str_contains($stdout, 'BOARDPREP DEVELOPER SIMULATION')
     || !str_contains($stdout, 'SIMULATION_STATUS=PASS')
+    || !str_contains($stdout, 'SCENARIOS=7')
+    || !str_contains($stdout, 'PASS=7')
+    || !str_contains($stdout, 'FAIL=0')
     || str_contains($stderr, 'SIMULATOR_FIXTURE_PRESERVED=')
 ) {
     fwrite(STDERR, 'DOCTOR_SIMULATOR_DIAGNOSTICS=' . $diagnosticRoot . PHP_EOL);
@@ -80,4 +87,4 @@ foreach ([$stdoutPath, $stderrPath] as $path) {
     if (is_file($path)) unlink($path);
 }
 rmdir($diagnosticRoot);
-echo '[PASS] Full Doctor --simulate left all ' . count($before) . " repository storage files and learner sessions byte-for-byte unchanged.\n";
+echo '[PASS] Doctor --simulate ran all seven scenarios independently of Doctor checks and left all ' . count($before) . " repository storage files byte-for-byte unchanged.\n";
