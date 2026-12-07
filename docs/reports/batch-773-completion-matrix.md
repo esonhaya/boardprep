@@ -1,28 +1,27 @@
 # BoardPrep authoritative completion matrix
 
-**Updated:** Batch 776, 2026-12-07 UTC
+**Updated:** Batch 777, 2026-12-07 UTC
 
 **Repository / branch:** `esonhaya/boardprep` / `batch-754-browser-acceptance-infrastructure`
 
-**Authorized remote test SHA:** `440047af86f5dad07af33a00fb54069b469b8eeb`
+**Previously authorized baseline remote SHA:** `4b452785399813654c57b8cc6dca6da038856523`
 
-**Batch 776 final local candidate:** exact SHA and commit are in the final report. It includes backup concurrency and external-storage recovery corrections, a canonical human-acceptance checklist parser correction, and focused regression coverage after the authorized remote SHA.
+**Batch 777 final local candidate:** exact SHA and commit are in `batch-777-final-report.txt`. The Google/Facebook social-authentication source commit is `a920ed78365f9e1c2b6f1cb60a737cd2a0bdaf43`; the final handover commit and all exact-SHA verification are recorded separately.
 **Public release:** not authorized.
 
-This supersedes Batch 775 with Batch 776 evidence. One non-force push advanced
-the authorized branch from `4112129d3ad94f44ad2cd78885e47093a138fcde` to
-`440047af86f5dad07af33a00fb54069b469b8eeb`; Browser Acceptance, Site Explorer,
-and Release Gates each ran automatically once for that exact SHA. Browser
-evidence was registered after its run completed. The formal Product Readiness
-job had already finished, so its historical stale-evidence failure remains
-unchanged. Local commits corrected SQLite sidecar snapshot locking, declared
-every packaged canonical file and runtime seed required by an external
-`APP_STORAGE_PATH`, and updated the Acceptance Center parser for the expanded
-ten-column MVP checklist. Focused regression, packaging, recovery,
-installation, and Doctor checks are recorded in the final report. No further
-push, manual dispatch, deployment, or provider change was made. Remote
-evidence applies only to its exact authorized SHA, an ancestor of the final
-local candidate.
+This updates the prior Batch 776 matrix with Batch 777 closure evidence. The
+previously authorized non-force push advanced the branch to baseline SHA
+`4b452785399813654c57b8cc6dca6da038856523`; Browser Acceptance, Site Explorer,
+and Release Gates ran automatically once for that exact SHA. Their final run
+identity, conclusions, counts, artifacts, and failure are recorded below and
+in the final report. Browser evidence was registered through the supported
+registrar. Social-authentication code was committed locally afterward and was
+not pushed or remotely dispatched. Baseline workflow evidence is not used as
+final social-authentication candidate evidence. The final report contains the
+exact local Full Doctor, package, recovery, and readiness results. No new
+push, manual workflow dispatch, deployment, provider change, academic edit, or
+public account activation occurred. Human, academic, owner, hosted, and public
+release acceptance remain separate and unverified.
 
 ## Current evidence
 
@@ -43,6 +42,16 @@ local candidate.
 | Production hosting | **HOSTED VERIFICATION REQUIRED.** Exact-SHA CI and isolated package rehearsal do not verify a selected domain, HTTPS endpoint, provider runtime, filesystem/session configuration, or production routing. | Owner/operator selects provider, region, origin, storage driver, verifier, and authorized window; run the hosted verification guide only when authorized. |
 | Production configuration, installation, and rollback | `PRODUCTION_CONFIGURATION_REFERENCE.md` and `RELEASE_RUNBOOK_V1.md` now require all 20 canonical storage files plus both declared runtime metadata seeds when `APP_STORAGE_PATH` is external. The final release-package contract verifies these 22 inputs. The exact package passed JSON/SQLite external-storage preflight and smoke, all ten board routes, timed/untimed examination flows, and production account-route exclusion. An isolated rollback to tag `v1.0.1` passed preflight, health, restore, and five-question start/answer in JSON/SQLite when the supported LET Elementary configuration was selected; default legacy LET+English exam start returned no matching questions. No hosted deployment was made. | Owner/operator confirms the tested rollback target and approved hosting values; do not imply that the historical tag preserves current timer modes. |
 | Storage and Full Doctor preflight | The authoritative `ReleaseReadinessService` flow-test planner/evaluator passed before Full Doctor against the evidence-derived 2,370,644,702-byte requirement. The exact final before/after values, reserve, and cleanup impact are in the Batch 776 report. No protected files, pre-existing reports, stashes, worktrees, archives, or unidentified files were deleted. | Keep only owned synthetic recovery fixtures in private temporary storage; record measured cleanup and final planner status. |
+
+## Batch 777 verification and closure
+
+| Workstream | Batch 777 result | Boundary / remaining owner action |
+|---|---|---|
+| Baseline Browser Acceptance | Run [47801020830](https://github.com/esonhaya/boardprep/actions/runs/47801020830), attempt 1, push event, exact SHA `4b452785399813654c57b8cc6dca6da038856523`: PASS; 140 discovered, 131 passed, 9 expected skips, 0 failed, 0 flaky, 0 unexpected skips. Chromium evidence: 89 screenshots, 134 diagnostics, 0 console errors. Artifact `16052755930`, 215654932 bytes, SHA-256 `272c089c34dbef64ae1fe9eb227ab61950e9f221713b58ad2b7e413ca64572b3`. | Exact baseline evidence only. Registered `VERIFIED_PASS` through `tools/register-browser-evidence.php`; it does not establish social-authentication candidate browser acceptance. |
+| Baseline Site Explorer | Run [47801020803](https://github.com/esonhaya/boardprep/actions/runs/47801020803), attempt 1, push event, exact baseline SHA: PASS; 100 routes, 10 boards, 290 actions, 50 metadata checks, 10 forms, 21 transitions, 0 defects/review cues/errors. Its separate account phase passed 33 scenarios and 119 navigations with 0 diagnostics/defects. Preserved ZIP artifact `site-explorer-run-47801020803.zip`; GitHub artifact `16051059237`, 37138 bytes, SHA-256 `3cb6a9f7e8e26bfb7a5025ddb4d49296d15efca166029ab5796583491b63db6d`. | Exact baseline evidence only; no final social-authentication candidate acceptance is inferred. |
+| Baseline Release Gates | Run [47801020824](https://github.com/esonhaya/boardprep/actions/runs/47801020824), attempt 1, push event, exact baseline SHA: workflow FAILURE because Formal Product Readiness failed closed. 19/19 jobs completed; 18 passed and the sole failed job was Formal Product Readiness (`product_feature_complete=false`, `product_launch_ready=false`, `privacy_terms=false`, 1 incomplete feature, 4 mandatory evidence groups not passed). Technical preflight/smoke, Doctor, ten-board HTTP, and all 15 security/privacy jobs passed. There were 19 artifacts; Doctor artifact `16050248909` and Product Readiness artifact `16050253624` are identified in the report. | The readiness job ended before Browser Acceptance and its later registration. Historical failure remains unchanged. All three workflows test the baseline SHA only. |
+| Google/Facebook social authentication | **SYNTHETIC AUTOMATION PASS** on source commit `a920ed78365f9e1c2b6f1cb60a737cd2a0bdaf43`: focused integration and HTTP tests passed. A preserved isolated verification additionally passed four-process provider-identity uniqueness, legacy password-only account row compatibility, valid signed Meta deletion/deauthorization routes, and tamper rejection (`social-auth-additional-verification.json`). Existing account lifecycle JSON/SQLite tests cover identity export and deletion in both profiles. | Account-backup tests failed closed as `DEPENDENCY_MISSING` because local PHP lacks ext-sodium. Remote baseline Sodium evidence is not substituted for this final candidate; the separately authorized final candidate CI cycle remains required for Sodium-enabled account-backup round-trip evidence. Provider credentials and live Google/Meta acceptance were not used. |
+| Exact final candidate verification | Exact final local SHA, Full Doctor conclusion and P0/P1/P2/P3 counts, Product Readiness outcome, release package identity/reproducibility, isolated JSON/SQLite installation, synthetic account coverage, application-wide GnuPG recovery checksums and rejection cases, protected-data hashes, and remote branch SHA are recorded in `batch-777-final-report.txt`. | The handover report separates measured results from unavailable/unverified evidence and ends at the owner authorization checkpoint. No public release or account activation is authorized. |
 
 ## Batch 776 closure classification
 
@@ -134,4 +143,4 @@ The owner/operator must supply, not infer:
 |---|---|
 | 775 | **Completed:** verified exact SHA `4112129`; Browser Acceptance 131/131 and Site Explorer 100 routes/10 boards/50 metadata/33 account scenarios passed; prepared production configuration, owner packet, and deployment/recovery instructions; fixed the JSON backup lock race and removed real-storage copying from the production foundation test. Local Doctor was blocked by the storage preflight deficit. No academic edits, extra pushes, deployments, or public release. |
 | 776 | **Completed:** one authorized push of SHA `440047a` triggered Browser Acceptance (131/131 executable), Site Explorer (100 routes, 10 boards, 50 metadata checks, 33 account scenarios), and technical Release Gates; the historical formal Product Readiness result remains FAIL. Local backup concurrency and external-storage recovery gaps were corrected and regression-tested; the final package, encrypted JSON/SQLite recovery, isolated installation, rollback, Full Doctor, and final local Product Readiness are recorded in `batch-776-final-report.txt`. Browser/Site/Release Gates remain ancestor evidence for the later local candidate. No academic edits, further pushes, manual workflow dispatches, deployments, provider changes, or public release. |
-| 777 | **Closure only:** verify this final candidate's handover evidence and repository integrity; obtain or explicitly leave open the named human MVP-01–12, qualified ARCH/REE review including question `1610`, owner/privacy/security decisions, and hosted verification; record dated technical and public-release GO/NO-GO by the authorized release owner. No feature work or open-ended engineering phase. No Batch 778. |
+| 777 | **Closed at the exact-SHA authorization checkpoint:** final local verification and handover evidence are in `batch-777-final-report.txt`; Batch 777 does not authorize a push, workflow dispatch, deploy, provider change, or public account activation. Human MVP-01–12, qualified ARCH/REE review including question `1610`, owner/privacy/security decisions, hosted/live-provider acceptance, and the release authority's technical/public-release decision remain explicitly open where evidence is absent. The report gives the exact final local candidate SHA for any separately authorized remote verification cycle. No Batch 778. |
