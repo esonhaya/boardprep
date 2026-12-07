@@ -311,7 +311,7 @@ final class DependencyFindingClassifier
 
         // The scanner incorrectly prefixes unqualified global types with the
         // file namespace even when the source uses a leading backslash.
-        if (!str_contains($sourceType, '\\') && $namespace !== ''
+        if ($namespace !== ''
             && $reported === $namespace . '\\' . $sourceType) {
             return true;
         }

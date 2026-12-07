@@ -15,7 +15,6 @@ final class DependencyConsistencyCheck implements CheckInterface
     public function run(): CheckResult
     {
         $policy = new DependencyConsistencyPolicy();
-
         $files = array_values(array_filter(
             DoctorContext::snapshot()->files,
             static function (array $file) use ($policy): bool {
@@ -25,9 +24,16 @@ final class DependencyConsistencyCheck implements CheckInterface
             }
         ));
 
+        $composer = ComposerDependencyMetadata::load(dirname(__DIR__, 5));
+        $composerResolution = $composer->resolveReferencedTypes($files);
+        $resolvedComposerTypes = $composerResolution['resolved_types'];
+        $composerProblems = array_merge($composer->errors(), $composerResolution['diagnostics']);
+        $policy = new DependencyConsistencyPolicy(knownExternalTypes: $resolvedComposerTypes);
+
         $result = DependencyConsistencyScanner::scan(
             $files,
-            $policy
+            $policy,
+            $resolvedComposerTypes
         );
 
         $issues = $result['issues'];
@@ -53,12 +59,17 @@ final class DependencyConsistencyCheck implements CheckInterface
             }
         }
 
-        if ($unresolved === []) {
+        if ($unresolved === [] && $composerProblems === []) {
             $details = [
                 'Raw analyzer findings: ' . count($issues),
                 'FIXED_ANALYZER: ' . $classified['FIXED_ANALYZER'],
                 'JUSTIFIED_DYNAMIC: ' . $classified['JUSTIFIED_DYNAMIC'],
                 'UNRESOLVED: 0',
+                sprintf(
+                    'Composer runtime metadata: PASS; lock-matched production packages: %d; referenced classes verified: %d',
+                    $composer->runtimePackageCount(),
+                    count($resolvedComposerTypes)
+                ),
             ];
             foreach (array_merge($examples['FIXED_ANALYZER'], $examples['JUSTIFIED_DYNAMIC']) as $example) {
                 $details[] = $example;
@@ -90,6 +101,9 @@ final class DependencyConsistencyCheck implements CheckInterface
                 $issue['message']
             );
         }
+        foreach ($composerProblems as $problem) {
+            $details[] = 'COMPOSER_METADATA: ' . $problem;
+        }
 
         if (count($unresolved) > $policy->maxIssues) {
             $details[] = sprintf(
@@ -104,8 +118,9 @@ final class DependencyConsistencyCheck implements CheckInterface
             title: 'Dependency Consistency',
             status: 'FAIL',
             summary: sprintf(
-                '%d unresolved cross-file API consistency issue(s) detected; %d analyzer artifact(s) classified.',
+                '%d unresolved cross-file API consistency issue(s) and %d Composer metadata/reference problem(s) detected; %d analyzer artifact(s) classified.',
                 count($unresolved),
+                count($composerProblems),
                 $classified['FIXED_ANALYZER']
             ),
             details: $details,

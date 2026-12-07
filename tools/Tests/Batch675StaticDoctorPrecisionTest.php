@@ -9,6 +9,7 @@ require_once dirname(__DIR__) . '/Doctor/Engine/DoctorRunner.php';
 use Tools\Doctor\Context\DoctorContext;
 use Tools\Doctor\Project\BoardPrep\Checks\DependencyConsistencyCheck;
 use Tools\Doctor\Project\BoardPrep\Checks\DependencyFindingClassifier;
+use Tools\Doctor\Project\BoardPrep\Checks\ComposerDependencyMetadata;
 use Tools\Doctor\Project\Shared\Checks\CallSignatureCheck;
 use Tools\Doctor\Snapshot\ProjectSnapshotBuilder;
 
@@ -18,6 +19,11 @@ $assert = static function (bool $ok, string $message): void {
 
 $snapshot = (new ProjectSnapshotBuilder())->build();
 DoctorContext::setSnapshot($snapshot);
+$composerMetadata = ComposerDependencyMetadata::load(dirname(__DIR__, 2));
+$assert($composerMetadata->isValid(), 'lock-matched Composer runtime metadata is valid: ' . implode('; ', $composerMetadata->errors()));
+$assert($composerMetadata->resolution('League\\OAuth2\\Client\\Provider\\GenericProvider') === 'RESOLVED', 'a lock-matched Composer PSR-4 class resolves from its installed package');
+$assert($composerMetadata->resolution('League\\OAuth2\\Client\\Provider\\MissingProvider') === 'MISSING_AUTOLOAD_TARGET', 'a nonexistent class in an installed dependency namespace remains missing');
+$assert($composerMetadata->resolution('App\\Services\\Accounts\\MissingApplicationClass') === 'UNMAPPED', 'an unresolved internal class is not treated as a Composer dependency');
 $dependency = (new DependencyConsistencyCheck())->run();
 $signature = (new CallSignatureCheck())->run();
 $assert($dependency->status === 'PASS', 'dependency findings have no unresolved entries');
@@ -41,9 +47,11 @@ $assert(!DependencyFindingClassifier::isVariadicArgumentCountFalsePositive('Ques
 
 $aliasFile = tempnam(sys_get_temp_dir(), 'b675-alias-');
 $globalFile = tempnam(sys_get_temp_dir(), 'b675-global-');
+$externalFile = tempnam(sys_get_temp_dir(), 'b675-external-');
+$missingExternalFile = tempnam(sys_get_temp_dir(), 'b675-missing-external-');
 $falseMatchFile = tempnam(sys_get_temp_dir(), 'b675-near-');
 $unknownFile = tempnam(sys_get_temp_dir(), 'b675-unknown-');
-if ($aliasFile === false || $globalFile === false || $falseMatchFile === false || $unknownFile === false) {
+if ($aliasFile === false || $globalFile === false || $externalFile === false || $missingExternalFile === false || $falseMatchFile === false || $unknownFile === false) {
     throw new RuntimeException('Unable to create bounded analyzer test fixtures.');
 }
 try {
@@ -63,6 +71,22 @@ try {
     ], ['QuizSpecification' => ['file' => $globalFile]]);
     $assert(($global['classification'] ?? '') === 'FIXED_ANALYZER', 'an explicitly root-qualified global type is resolved without the file namespace');
 
+    file_put_contents($externalFile, "<?php\nnamespace Batch675Fixture;\n\\League\\OAuth2\\Client\\Provider\\GenericProvider::class;\n");
+    $external = DependencyFindingClassifier::classify([
+        'file' => $externalFile,
+        'line' => 3,
+        'message' => 'Referenced class Batch675Fixture\\League\\OAuth2\\Client\\Provider\\GenericProvider cannot be resolved',
+    ], []);
+    $assert(($external['classification'] ?? '') === 'FIXED_ANALYZER', 'a fully qualified Composer class is not prefixed with the source namespace');
+
+    file_put_contents($missingExternalFile, "<?php\nnamespace Batch675Fixture;\n\\League\\OAuth2\\Client\\Provider\\MissingProvider::class;\n");
+    $missingExternal = DependencyFindingClassifier::classify([
+        'file' => $missingExternalFile,
+        'line' => 3,
+        'message' => 'Referenced class Batch675Fixture\\League\\OAuth2\\Client\\Provider\\MissingProvider cannot be resolved',
+    ], []);
+    $assert($missingExternal === null, 'a missing class under a valid Composer namespace is not silently classified as resolved');
+
     file_put_contents($falseMatchFile, "<?php\nnamespace Batch675Fixture;\n\\Unrelated\\QuizSpecification::class;\n");
     $nearMiss = DependencyFindingClassifier::classify([
         'file' => $falseMatchFile,
@@ -81,8 +105,23 @@ try {
 } finally {
     @unlink($aliasFile);
     @unlink($globalFile);
+    @unlink($externalFile);
+    @unlink($missingExternalFile);
     @unlink($falseMatchFile);
     @unlink($unknownFile);
+}
+
+$multiClassFile = tempnam(sys_get_temp_dir(), 'b675-multiclass-');
+if ($multiClassFile === false) throw new RuntimeException('Unable to create a multi-class scanner fixture.');
+try {
+    file_put_contents($multiClassFile, "<?php\nnamespace Batch675MultiClassFixture;\nclass First { public function helper(): void {} public function run(): void { \$this->helper(); } }\nclass Second { public function unrelated(): void {} }\n");
+    $multiClassResult = \Tools\Doctor\Scanners\DependencyConsistencyScanner::scan(
+        [$multiClassFile],
+        new \Tools\Doctor\Scanners\DependencyConsistency\DependencyConsistencyPolicy(roots: [dirname($multiClassFile)])
+    );
+    $assert($multiClassResult['issues'] === [], 'references in one class body are not analyzed again under another class in the same file');
+} finally {
+    @unlink($multiClassFile);
 }
 
 $questionCoverageFile = dirname(__DIR__, 2) . '/app/Services/Shared/QuestionCoverageService.php';

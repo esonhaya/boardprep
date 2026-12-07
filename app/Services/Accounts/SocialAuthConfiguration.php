@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Services\Accounts;
 
 use App\Core\App;
+use Firebase\JWT\JWT;
+use League\OAuth2\Client\Provider\GenericProvider;
 
 final class SocialAuthConfiguration
 {
@@ -15,8 +17,8 @@ final class SocialAuthConfiguration
     public static function enabledProviders(): array
     {
         if (!AccountFeatureGate::enabled()
-            || !class_exists(\League\OAuth2\Client\Provider\GenericProvider::class)
-            || !class_exists(\Firebase\JWT\JWT::class)) {
+            || !class_exists(GenericProvider::class)
+            || !class_exists(JWT::class)) {
             return [];
         }
 

@@ -138,14 +138,3 @@ final class SocialOAuthClient implements SocialOAuthClientInterface
         return ['subject' => $profile['id'], 'email_verified' => null];
     }
 }
-
-/** Google is OpenID Connect; remove the legacy OAuth approval_prompt parameter. */
-final class GoogleOAuthProvider extends GenericProvider
-{
-    protected function getAuthorizationParameters(array $options)
-    {
-        $parameters = parent::getAuthorizationParameters($options);
-        unset($parameters['approval_prompt']);
-        return $parameters;
-    }
-}
