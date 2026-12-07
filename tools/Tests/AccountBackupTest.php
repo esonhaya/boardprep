@@ -12,6 +12,7 @@ use App\Services\Accounts\AccountDeletionService;
 use App\Services\Accounts\AccountRepository;
 use App\Services\Accounts\AccountRestoreService;
 use App\Services\Accounts\AccountService;
+use App\Services\Accounts\SocialAccountService;
 
 function accountBackupAssert(bool $condition, string $message): void
 {
@@ -45,6 +46,133 @@ function accountBackupWritePayloadFixture(string $path, array $payload, string $
     chmod($path, 0600);
 }
 
+function accountBackupPayloadProfile(int $version, array $account, array $collections): array
+{
+    $counts = [];
+    $schemas = [];
+    foreach ($collections as $name => $records) {
+        $counts[$name] = count($records);
+        $schemas[$name] = 1;
+    }
+    $counts['credential_profile'] = 1;
+    $schemas['credential_profile'] = $version;
+    return [
+        'payload_schema_version' => $version,
+        'manifest' => [
+            'format' => 'boardprep-account-backup-payload-v' . $version,
+            'created_at' => gmdate(DATE_ATOM),
+            'included_collections' => [...array_keys($collections), 'credential_profile'],
+            'record_counts' => $counts,
+            'collection_schema_versions' => $schemas,
+            'excluded' => [],
+        ],
+        'account' => $account,
+        'collections' => $collections,
+    ];
+}
+
+function accountBackupTreeHashes(string $root): array
+{
+    $hashes = [];
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::LEAVES_ONLY
+    );
+    foreach ($iterator as $entry) {
+        if (!$entry->isFile() && !$entry->isLink()) continue;
+        $relative = substr($entry->getPathname(), strlen(rtrim($root, DIRECTORY_SEPARATOR)) + 1);
+        $hashes[$relative] = $entry->isLink()
+            ? 'link:' . (string) readlink($entry->getPathname())
+            : hash_file('sha256', $entry->getPathname());
+    }
+    ksort($hashes, SORT_STRING);
+    return $hashes;
+}
+
+function accountBackupAuthenticateRestoredProfile(
+    string $destination,
+    array $original,
+    ?string $password,
+    string $recoveryCode,
+    string $newPassword
+): void {
+    $worker = __DIR__ . '/AccountBackupRestoreAuthWorker.php';
+    $payload = json_encode([
+        'account_id' => $original['account_id'],
+        'learner_id' => $original['learner_id'],
+        'username' => $original['username'],
+        'password' => $password,
+        'recovery_code' => $recoveryCode,
+        'new_password' => $newPassword,
+        'social_identities' => array_values((array) ($original['social_identities'] ?? [])),
+        'recovery_code_hashes' => array_values((array) ($original['recovery_code_hashes'] ?? [])),
+    ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    $pipes = [];
+    $process = proc_open([PHP_BINARY, $worker, $destination], [
+        0 => ['pipe', 'r'],
+        1 => ['pipe', 'w'],
+        2 => ['pipe', 'w'],
+    ], $pipes);
+    accountBackupAssert(is_resource($process), 'Could not start isolated restored-account authentication worker.');
+    fwrite($pipes[0], $payload);
+    fclose($pipes[0]);
+    $stdout = (string) stream_get_contents($pipes[1]);
+    $stderr = (string) stream_get_contents($pipes[2]);
+    fclose($pipes[1]);
+    fclose($pipes[2]);
+    $status = proc_close($process);
+    accountBackupAssert($status === 0, 'Restored-account authentication worker failed: ' . trim($stderr . "\n" . $stdout));
+    $result = json_decode($stdout, true, 16, JSON_THROW_ON_ERROR);
+    accountBackupAssert(($result['account_identity'] ?? null) === 'preserved'
+        && ($result['original_password'] ?? null) === ($password === null ? 'not-applicable' : 'authenticated')
+        && ($result['provider_authentications'] ?? null) === count((array) ($original['social_identities'] ?? []))
+        && ($result['recovery_code_consumed_once'] ?? null) === true
+        && ($result['recovered_password'] ?? null) === true
+        && ($result['provider_authentication_after_recovery'] ?? null) === count((array) ($original['social_identities'] ?? []))
+        && ($result['recovery_hash_count'] ?? null) === max(0, count((array) ($original['recovery_code_hashes'] ?? [])) - 1),
+        'Restored synthetic authentication, one-time recovery, or provider identity checks failed.');
+}
+
+function accountBackupExerciseRestoredProfile(
+    string $destination,
+    array $original,
+    ?string $password,
+    array $recoveryCodes,
+    string $storageRoot,
+    array $sourceHashes,
+    string $newPassword
+): void {
+    $restoredRepository = new AccountRepository($destination . '/private/learner-accounts');
+    $restored = $restoredRepository->findById((string) $original['account_id']);
+    accountBackupAssert(is_array($restored)
+        && ($restored['account_id'] ?? null) === $original['account_id']
+        && ($restored['learner_id'] ?? null) === $original['learner_id']
+        && ($restored['username'] ?? null) === $original['username'],
+        'Isolated restore did not preserve account and learner identity.');
+    accountBackupAssert(($restored['password_hash'] ?? null) === ($original['password_hash'] ?? null)
+        && ($restored['recovery_code_hashes'] ?? null) === ($original['recovery_code_hashes'] ?? null)
+        && ($restored['social_identities'] ?? []) === ($original['social_identities'] ?? []),
+        'Isolated restore did not preserve password, recovery hashes, and exact provider identities.');
+
+    $identities = array_values((array) ($restored['social_identities'] ?? []));
+    if ($password === null) {
+        accountBackupAssert(($restored['password_hash'] ?? null) === null && count($identities) === 1,
+            'A social-only archive did not retain exactly its original provider authentication method.');
+        accountBackupAssert($restoredRepository->unlinkProviderIdentity(
+            (string) $restored['account_id'],
+            (string) ($identities[0]['provider'] ?? '')
+        ) === 'last_auth_method', 'Restored social-only account allowed removal of its last authentication method.');
+    }
+    $recoveryCode = (string) ($recoveryCodes[0] ?? '');
+    accountBackupAssert($recoveryCode !== '', 'Synthetic account fixture has no one-time recovery code.');
+    $recoveryHash = hash('sha256', AccountService::normalizeRecoveryCode($recoveryCode));
+    accountBackupAssert(in_array($recoveryHash, (array) ($restored['recovery_code_hashes'] ?? []), true),
+        'Restored recovery hash was not preserved before authentication.');
+    accountBackupAuthenticateRestoredProfile($destination, $original, $password, $recoveryCode, $newPassword);
+    accountBackupAssert(accountBackupTreeHashes($storageRoot) === $sourceHashes,
+        'Encrypted restore or restored authentication changed source application storage.');
+}
+
 $fixture = sys_get_temp_dir() . '/boardprep-account-backup-' . bin2hex(random_bytes(8));
 $storage = $fixture . '/storage';
 $driver = strtolower(trim((string) (getenv('BOARDPREP_BACKUP_TEST_DRIVER') ?: 'json')));
@@ -75,6 +203,54 @@ App::boot();
 
 try {
     $passphrase = 'Batch693 synthetic fixture backup passphrase';
+    $schemaTimestamp = gmdate(DATE_ATOM);
+    $schemaRecoveryHash = hash('sha256', 'synthetic-schema-recovery-code');
+    $schemaAccountId = 'account-' . str_repeat('a', 32);
+    $schemaLearnerId = 'account-learner-' . str_repeat('b', 32);
+    $schemaPasswordHash = password_hash('Synthetic legacy account password', PASSWORD_DEFAULT);
+    $legacySchemaAccount = [
+        'account_id' => $schemaAccountId,
+        'learner_id' => $schemaLearnerId,
+        'username' => 'synthetic-legacy',
+        'password_hash' => $schemaPasswordHash,
+        'created_at' => $schemaTimestamp,
+        'updated_at' => $schemaTimestamp,
+        'auth_version' => 1,
+        'status' => 'active',
+        'preferences' => [],
+        'recovery_code_hashes' => [$schemaRecoveryHash],
+    ];
+    $legacySchemaPayload = accountBackupPayloadProfile(1, $legacySchemaAccount, [
+        'quiz_attempts' => [],
+        'weakness_summaries' => [],
+        'flashcard_reviews' => [],
+    ]);
+    AccountRestoreService::validatePayload($legacySchemaPayload);
+    $socialOnlySchemaAccount = array_replace($legacySchemaAccount, [
+        'password_hash' => null,
+        'social_identities' => [
+            ['provider' => 'google', 'subject' => 'synthetic-schema-google', 'linked_at' => $schemaTimestamp],
+            ['provider' => 'facebook', 'subject' => 'synthetic-schema-facebook', 'linked_at' => $schemaTimestamp],
+        ],
+    ]);
+    $socialSchemaPayload = accountBackupPayloadProfile(2, $socialOnlySchemaAccount, [
+        'quiz_attempts' => [],
+        'exam_drafts' => [],
+        'weakness_summaries' => [],
+        'flashcard_reviews' => [],
+        'learner_notes' => [],
+        'question_issue_reports' => [],
+        'study_calendar' => [],
+    ]);
+    AccountRestoreService::validatePayload($socialSchemaPayload);
+    $duplicateProviderPayload = $socialSchemaPayload;
+    $duplicateProviderPayload['account']['social_identities'][1]['provider'] = 'google';
+    accountBackupThrows(static fn() => AccountRestoreService::validatePayload($duplicateProviderPayload), 'RESTORE_CREDENTIAL_INVALID');
+    $identityFreeSocialPayload = $socialSchemaPayload;
+    $identityFreeSocialPayload['account']['social_identities'] = [];
+    accountBackupThrows(static fn() => AccountRestoreService::validatePayload($identityFreeSocialPayload), 'RESTORE_CREDENTIAL_INVALID');
+    echo "[PASS] Non-Sodium restore schema contracts accept legacy password-only and current multi-provider social-only profiles while rejecting invalid identity sets.\n";
+
     if (!AccountBackupCrypto::available()) {
         accountBackupThrows(
             static fn() => AccountBackupCrypto::encrypt('synthetic', $passphrase),
@@ -92,6 +268,44 @@ try {
     accountBackupAssert($repository->linkProviderIdentity(
         (string) $account['account_id'], 'google', 'synthetic-google-subject-776', gmdate(DATE_ATOM)
     ) === 'linked', 'Synthetic linked provider identity was not added to the backup fixture.');
+    accountBackupAssert($repository->linkProviderIdentity(
+        (string) $account['account_id'], 'facebook', 'synthetic-facebook-subject-776', gmdate(DATE_ATOM)
+    ) === 'linked', 'Synthetic second provider identity was not linked to the password account.');
+    $account = $repository->findByUsername('batch693-backup');
+    accountBackupAssert(is_array($account) && count((array) ($account['social_identities'] ?? [])) === 2,
+        'The linked password account did not retain both supported provider identities.');
+
+    $facebookPassword = 'Batch693 synthetic Facebook backup password';
+    $facebookPasswordRegistration = (new AccountService())->register('batch693-facebook-backup', $facebookPassword);
+    $facebookPasswordAccount = $repository->findByUsername('batch693-facebook-backup');
+    accountBackupAssert(is_array($facebookPasswordAccount)
+        && $repository->linkProviderIdentity(
+            (string) $facebookPasswordAccount['account_id'], 'facebook', 'synthetic-facebook-password-subject', gmdate(DATE_ATOM)
+        ) === 'linked', 'Synthetic Facebook-linked password account could not be created.');
+    $facebookPasswordAccount = $repository->findByUsername('batch693-facebook-backup');
+    accountBackupAssert($repository->linkProviderIdentity(
+        (string) $facebookPasswordAccount['account_id'], 'facebook', 'synthetic-facebook-subject-776', gmdate(DATE_ATOM)
+    ) === 'identity_in_use', 'A Facebook provider identity was linked to more than one account.');
+
+    $socialService = new SocialAccountService($repository);
+    $googleOnly = $socialService->authenticate('google', 'synthetic-google-only-subject');
+    $facebookOnly = $socialService->authenticate('facebook', 'synthetic-facebook-only-subject');
+    accountBackupAssert(is_array($googleOnly) && is_array($facebookOnly)
+        && ($googleOnly['password_hash'] ?? null) === null
+        && ($facebookOnly['password_hash'] ?? null) === null,
+        'Synthetic Google-only or Facebook-only account could not be created.');
+    $googleOnlyRecoveryCodes = (array) ($googleOnly['social_registration_recovery_codes'] ?? []);
+    $facebookOnlyRecoveryCodes = (array) ($facebookOnly['social_registration_recovery_codes'] ?? []);
+    $googleOnlyAccount = $repository->findById((string) $googleOnly['account_id']);
+    $facebookOnlyAccount = $repository->findById((string) $facebookOnly['account_id']);
+    accountBackupAssert(is_array($googleOnlyAccount) && is_array($facebookOnlyAccount),
+        'Synthetic social-only account records were not persisted.');
+
+    $legacyPassword = 'Batch693 synthetic legacy archive password';
+    $legacyRegistration = (new AccountService())->register('batch693-legacy-backup', $legacyPassword);
+    $legacyAccount = $repository->findByUsername('batch693-legacy-backup');
+    accountBackupAssert(is_array($legacyAccount) && is_array($legacyRegistration['account']),
+        'Synthetic legacy password-only account could not be created.');
     $learnerId = (string) $account['learner_id'];
     App::storage()->create('attempts', [
         'id' => 'batch693-backup-attempt',
@@ -178,6 +392,53 @@ try {
     $backup->create($account['account_id'], $backupPathTwo, $passphrase);
     $archive = (string) file_get_contents($backupPath);
     $archiveTwo = (string) file_get_contents($backupPathTwo);
+    $profileCases = [
+        'facebook-linked-password' => [
+            'account' => $facebookPasswordAccount,
+            'password' => $facebookPassword,
+            'recovery_codes' => (array) ($facebookPasswordRegistration['recovery_codes'] ?? []),
+        ],
+        'google-only' => [
+            'account' => $googleOnlyAccount,
+            'password' => null,
+            'recovery_codes' => $googleOnlyRecoveryCodes,
+        ],
+        'facebook-only' => [
+            'account' => $facebookOnlyAccount,
+            'password' => null,
+            'recovery_codes' => $facebookOnlyRecoveryCodes,
+        ],
+    ];
+    $profileArchives = [];
+    foreach ($profileCases as $profileName => $profile) {
+        $profileAccount = $profile['account'];
+        $profileBackupPath = $private . '/' . $profileName . '.bpk';
+        $backup->create((string) $profileAccount['account_id'], $profileBackupPath, $passphrase);
+        $profileArchive = (string) file_get_contents($profileBackupPath);
+        $profileVerified = $backup->verify($profileBackupPath, $passphrase);
+        $profilePayload = AccountBackupCrypto::decrypt($profileArchive, $passphrase);
+        accountBackupAssert(($profileVerified['schema_version'] ?? null) === 2
+            && ($profilePayload['account']['account_id'] ?? null) === $profileAccount['account_id']
+            && ($profilePayload['account']['learner_id'] ?? null) === $profileAccount['learner_id']
+            && ($profilePayload['account']['recovery_code_hashes'] ?? null) === ($profileAccount['recovery_code_hashes'] ?? null)
+            && ($profilePayload['account']['social_identities'] ?? null) === ($profileAccount['social_identities'] ?? null),
+            'Encrypted ' . $profileName . ' archive omitted stable identities, recovery hashes, or provider links.');
+        $profileSecrets = array_merge(
+            array_values((array) $profile['recovery_codes']),
+            array_values(array_filter([
+                $profile['password'],
+                $profileAccount['password_hash'] ?? null,
+                $profileAccount['account_id'] ?? null,
+                $profileAccount['learner_id'] ?? null,
+            ], 'is_string')),
+            array_values(array_map(static fn(array $identity): string => (string) $identity['subject'], (array) ($profileAccount['social_identities'] ?? [])))
+        );
+        foreach ($profileSecrets as $secret) {
+            accountBackupAssert($secret === '' || !str_contains($profileArchive, $secret),
+                'Encrypted ' . $profileName . ' archive exposed a credential, recovery code, identity, or provider subject.');
+        }
+        $profileArchives[$profileName] = ['path' => $profileBackupPath, 'archive' => $profileArchive, 'payload' => $profilePayload];
+    }
     accountBackupAssert($archive !== $archiveTwo, 'Independent backups reused identical encrypted data, salt, or nonce.');
     $envelopeOne = json_decode($archive, true, 32, JSON_THROW_ON_ERROR);
     $envelopeTwo = json_decode($archiveTwo, true, 32, JSON_THROW_ON_ERROR);
@@ -185,7 +446,10 @@ try {
         && ($envelopeOne['crypto']['nonce'] ?? null) !== ($envelopeTwo['crypto']['nonce'] ?? null),
         'Independent backups did not receive independent KDF salts and AEAD nonces.');
     accountBackupAssert((fileperms($backupPath) & 0077) === 0, 'Encrypted archive permissions are not owner-only.');
-    foreach ([$password, $registered['recovery_codes'][0], (string) $account['password_hash'], $learnerId, 'synthetic-private-quiz-session'] as $secret) {
+    foreach (array_merge(
+        [$password, (string) $account['password_hash'], $learnerId, 'synthetic-private-quiz-session', 'synthetic-google-subject-776', 'synthetic-facebook-subject-776'],
+        (array) $registered['recovery_codes']
+    ) as $secret) {
         accountBackupAssert(!str_contains($archive, $secret), 'Encrypted account archive exposed plaintext credential or learner data.');
     }
     accountBackupAssert(($created['record_counts']['quiz_attempts'] ?? null) === 1
@@ -230,8 +494,37 @@ try {
     $decodedPayload = AccountBackupCrypto::decrypt($archive, $passphrase);
     accountBackupAssert(($decodedPayload['payload_schema_version'] ?? null) === 2
         && ($decodedPayload['account']['social_identities'][0]['provider'] ?? null) === 'google'
-        && ($decodedPayload['account']['social_identities'][0]['subject'] ?? null) === 'synthetic-google-subject-776',
-        'Encrypted backup did not preserve the linked provider identity under the new credential schema.');
+        && ($decodedPayload['account']['social_identities'][0]['subject'] ?? null) === 'synthetic-google-subject-776'
+        && ($decodedPayload['account']['social_identities'][1]['provider'] ?? null) === 'facebook'
+        && ($decodedPayload['account']['social_identities'][1]['subject'] ?? null) === 'synthetic-facebook-subject-776'
+        && ($decodedPayload['account']['password_hash'] ?? null) === $account['password_hash']
+        && ($decodedPayload['account']['recovery_code_hashes'] ?? null) === $account['recovery_code_hashes'],
+        'Encrypted backup did not preserve both linked providers, password hash, and recovery hashes under the current credential schema.');
+
+    $legacyAccountFields = array_intersect_key($legacyAccount, array_flip([
+        'account_id', 'learner_id', 'username', 'password_hash', 'created_at', 'updated_at',
+        'auth_version', 'status', 'preferences', 'recovery_code_hashes',
+    ]));
+    $legacyPayload = accountBackupPayloadProfile(1, $legacyAccountFields, [
+        'quiz_attempts' => [],
+        'weakness_summaries' => [],
+        'flashcard_reviews' => [],
+    ]);
+    $legacyArchivePath = $private . '/legacy-password-only.bpk';
+    accountBackupWritePayloadFixture($legacyArchivePath, $legacyPayload, $passphrase);
+    $legacyArchive = (string) file_get_contents($legacyArchivePath);
+    $legacyVerified = $backup->verify($legacyArchivePath, $passphrase);
+    accountBackupAssert(($legacyVerified['schema_version'] ?? null) === 1
+        && !array_key_exists('social_identities', (array) $legacyPayload['account']),
+        'The encrypted legacy password-only archive was not accepted as schema version 1.');
+    foreach (array_merge((array) $legacyRegistration['recovery_codes'], [
+        $legacyPassword,
+        (string) $legacyAccount['password_hash'],
+        (string) $legacyAccount['account_id'],
+        (string) $legacyAccount['learner_id'],
+    ]) as $secret) {
+        accountBackupAssert(!str_contains($legacyArchive, $secret), 'Legacy encrypted archive exposed plaintext credentials or recovery codes.');
+    }
     $archivedDraft = $decodedPayload['collections']['exam_drafts'][0] ?? null;
     accountBackupAssert(is_array($archivedDraft)
         && ($archivedDraft['id'] ?? null) === $syntheticDraftId
@@ -290,10 +583,7 @@ try {
         );
     }
 
-    $sourceHashes = [];
-    foreach (['private/learner-accounts/accounts.json', 'attempts.json', 'weakness.json', 'flashcard_state.json', 'learner-question-reports.json'] as $relative) {
-        $sourceHashes[$relative] = hash_file('sha256', $storage . '/' . $relative);
-    }
+    $sourceHashes = accountBackupTreeHashes($storage);
     $interrupted = new AccountRestoreService(static function (string $file): void {
         if ($file === 'flashcard_reviews') {
             throw new RuntimeException('synthetic restore interruption');
@@ -302,9 +592,8 @@ try {
     accountBackupThrows(static fn() => $interrupted->restore($backupPath, $destination, $passphrase, false, true), 'synthetic restore interruption');
     accountBackupAssert(!file_exists($destination), 'Interrupted restore published a partial destination.');
     accountBackupAssert((glob($restoreParent . '/.boardprep-restore-*') ?: []) === [], 'Interrupted restore left plaintext staging data behind.');
-    foreach ($sourceHashes as $relative => $hash) {
-        accountBackupAssert(hash_file('sha256', $storage . '/' . $relative) === $hash, 'Interrupted restore changed source application data.');
-    }
+    accountBackupAssert(accountBackupTreeHashes($storage) === $sourceHashes,
+        'Interrupted restore changed source application storage.');
 
     $restored = $restore->restore($backupPath, $destination, $passphrase, false, true);
     accountBackupAssert(!$restored['dry_run'] && is_dir($destination), 'Atomic isolated restore did not commit a destination.');
@@ -313,10 +602,16 @@ try {
         'Restored directory or credential store is not private.');
     $restoredAccounts = json_decode((string) file_get_contents($destination . '/private/learner-accounts/accounts.json'), true, 64, JSON_THROW_ON_ERROR);
     accountBackupAssert(isset($restoredAccounts['accounts']['batch693-backup'])
-        && $restoredAccounts['accounts']['batch693-backup']['learner_id'] === $learnerId,
-        'Restored credentials and learner identity do not match.');
+        && $restoredAccounts['accounts']['batch693-backup']['learner_id'] === $learnerId
+        && $restoredAccounts['accounts']['batch693-backup']['account_id'] === $account['account_id']
+        && $restoredAccounts['accounts']['batch693-backup']['password_hash'] === $account['password_hash']
+        && $restoredAccounts['accounts']['batch693-backup']['recovery_code_hashes'] === $account['recovery_code_hashes'],
+        'Restored credentials, recovery hashes, account identity, or learner identity do not match.');
     accountBackupAssert(($restoredAccounts['accounts']['batch693-backup']['social_identities'][0]['subject'] ?? null) === 'synthetic-google-subject-776',
         'Isolated restore did not preserve the linked social identity.');
+    accountBackupAssert(count((array) ($restoredAccounts['accounts']['batch693-backup']['social_identities'] ?? [])) === 2
+        && ($restoredAccounts['accounts']['batch693-backup']['social_identities'][1]['subject'] ?? null) === 'synthetic-facebook-subject-776',
+        'Isolated restore did not preserve both linked social identities.');
     $restoredDrafts = json_decode((string) file_get_contents($destination . '/exam-drafts.json'), true, 32, JSON_THROW_ON_ERROR);
     accountBackupAssert(count($restoredDrafts) === 1
         && ($restoredDrafts[0]['id'] ?? null) === $syntheticDraftId
@@ -329,9 +624,55 @@ try {
         && ($restoredReports[0]['status'] ?? null) === 'SUBMITTED',
         'Isolated account restore did not preserve the learner report while resetting its local review status.');
     accountBackupThrows(static fn() => $restore->restore($backupPath, $destination, $passphrase, false, true), 'RESTORE_DESTINATION_CONFLICT');
-    foreach ($sourceHashes as $relative => $hash) {
-        accountBackupAssert(hash_file('sha256', $storage . '/' . $relative) === $hash, 'Restore changed source application data.');
+    accountBackupExerciseRestoredProfile(
+        $destination,
+        $account,
+        $password,
+        (array) $registered['recovery_codes'],
+        $storage,
+        $sourceHashes,
+        'Recovered Batch693 multi-provider password'
+    );
+
+    foreach ($profileCases as $profileName => $profile) {
+        $profileDestination = $restoreParent . '/restored-' . $profileName;
+        $profileAccount = $profile['account'];
+        $profileRestore = $restore->restore(
+            $profileArchives[$profileName]['path'],
+            $profileDestination,
+            $passphrase,
+            false,
+            true
+        );
+        accountBackupAssert(!$profileRestore['dry_run'] && is_dir($profileDestination),
+            'Atomic encrypted restore failed for profile ' . $profileName . '.');
+        accountBackupExerciseRestoredProfile(
+            $profileDestination,
+            $profileAccount,
+            $profile['password'],
+            (array) $profile['recovery_codes'],
+            $storage,
+            $sourceHashes,
+            'Recovered Batch693 ' . str_replace('-', ' ', $profileName) . ' password'
+        );
     }
+
+    $legacyDestination = $restoreParent . '/restored-legacy-password-only';
+    $legacyRestore = $restore->restore($legacyArchivePath, $legacyDestination, $passphrase, false, true);
+    accountBackupAssert(($legacyRestore['schema_version'] ?? null) === 1
+        && !$legacyRestore['dry_run'] && is_dir($legacyDestination),
+        'Legacy password-only archive did not restore atomically as schema version 1.');
+    accountBackupExerciseRestoredProfile(
+        $legacyDestination,
+        $legacyAccount,
+        $legacyPassword,
+        (array) $legacyRegistration['recovery_codes'],
+        $storage,
+        $sourceHashes,
+        'Recovered Batch693 legacy password'
+    );
+    accountBackupAssert(accountBackupTreeHashes($storage) === $sourceHashes,
+        'One or more current or legacy restores changed source application storage.');
 
     $deletionWorker = __DIR__ . '/AccountDeletionRaceWorker.php';
     $workerPipes = [];
