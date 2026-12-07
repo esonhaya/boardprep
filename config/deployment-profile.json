@@ -36,7 +36,17 @@
         "storage/study-question-links.json",
         "storage/taxonomy/domains.json",
         "storage/taxonomy/topics.json",
-        "storage/taxonomy/concepts.json"
+        "storage/taxonomy/concepts.json",
+        "storage/sources.json",
+        "storage/board-concept-coverage.json",
+        "storage/concept-derived-eligibility.json",
+        "storage/concept-equivalence.json",
+        "storage/exam-intelligence.json",
+        "storage/flashcard-exclusions.json",
+        "storage/let-specializations.json",
+        "storage/question-required-concepts.json",
+        "storage/question-reuse-metadata.json",
+        "storage/question-reuse-overrides.json"
     ],
     "runtime_metadata_seed_files": [
         "storage/board-subjects.json",

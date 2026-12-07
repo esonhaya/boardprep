@@ -85,10 +85,12 @@ permissions. Record measured disk and inode capacity with the provider; the
 application does not define a production data-growth estimate.
 
 `APP_STORAGE_PATH` contains private canonical content, runtime metadata, and
-JSON-backed mutable collections. If it points outside the package, copy both
-the canonical files and `runtime_metadata_seed_files` named by
-`config/deployment-profile.json` from the same approved release package.
-`board-subjects.json` supplies board scope used by exam selection. Seed
+JSON-backed mutable collections. If it points outside the package, copy every
+canonical file and every `runtime_metadata_seed_files` entry named by
+`config/deployment-profile.json` from the same approved release package. This
+includes the source registry and board, concept, exam, flashcard, and question
+metadata required by deployed flows and health checks. `board-subjects.json`
+supplies board scope used by exam selection. Seed
 `blueprints.json` from the package for first installation; its later mutable
 state is captured in the application-wide snapshot. Restore mutable state only
 from the matching recovery set, never from another environment. SQLite mode

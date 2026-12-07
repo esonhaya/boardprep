@@ -166,10 +166,12 @@ logs, or backup output.
 Create a private production environment from `.env.example`, using synthetic
 storage only. For the default JSON profile, the extracted canonical content
 may remain in that package's private `storage/`; let the application initialize
-empty mutable collections there. For a separate `APP_STORAGE_PATH`, copy the
-canonical files and `runtime_metadata_seed_files` named by
+empty mutable collections there. For a separate `APP_STORAGE_PATH`, copy every
+canonical file and every `runtime_metadata_seed_files` entry named by
 `config/deployment-profile.json` from this same package, then use a new private
-directory for mutable state. `board-subjects.json` is required for board-scoped
+directory for mutable state. The canonical set includes the source registry
+and board, concept, exam, flashcard, and question metadata required by deployed
+flows and health checks. `board-subjects.json` is required for board-scoped
 exam selection; `blueprints.json` seeds weighted exam configuration and is
 subsequently captured as mutable state. Do not point the test at any existing
 learner data. For SQLite, set a fresh `DB_SQLITE_PATH` and run the documented

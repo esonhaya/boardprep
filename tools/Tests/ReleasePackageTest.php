@@ -114,6 +114,8 @@ try {
         'storage/board-concept-coverage.json',
         'storage/concept-derived-eligibility.json',
         'storage/flashcard-exclusions.json',
+        'storage/sources.json',
+        'storage/let-specializations.json',
         'storage/question-reuse-metadata.json',
         'storage/questions.json',
         'storage/question-eligibility.json',
@@ -159,6 +161,13 @@ try {
 
     $manifest = json_decode((string) $packageArchive->getFromName($packageRoot . 'RELEASE_MANIFEST.json'), true, 512, JSON_THROW_ON_ERROR);
     $deploymentProfile = json_decode((string) $packageArchive->getFromName($packageRoot . 'config/deployment-profile.json'), true, 512, JSON_THROW_ON_ERROR);
+    foreach (array_merge(
+        (array) ($deploymentProfile['canonical_content'] ?? []),
+        (array) ($deploymentProfile['runtime_metadata_seed_files'] ?? [])
+    ) as $recoveryPath) {
+        $assert(is_string($recoveryPath) && isset($entriesOne[$packageRoot . $recoveryPath]), 'deployment recovery input missing from release package: ' . (string) $recoveryPath);
+    }
+    $assert(in_array('storage/sources.json', (array) ($deploymentProfile['canonical_content'] ?? []), true), 'canonical external-storage recovery omits the source registry');
     foreach ((array) ($deploymentProfile['runtime_metadata_seed_files'] ?? []) as $seedPath) {
         $assert(is_string($seedPath) && isset($entriesOne[$packageRoot . $seedPath]), 'runtime metadata seed missing from release package: ' . (string) $seedPath);
     }
