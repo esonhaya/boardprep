@@ -115,6 +115,19 @@ try {
     $webRoot = $temporary . '/public_html';
     $assert(mkdir($webRoot, 0770), 'public_html fixture could not be created');
     $copyTree($privateRoot . '/public/assets', $webRoot . '/assets');
+    $apacheRulesPath = $privateRoot . '/public/.htaccess';
+    $apacheRules = is_file($apacheRulesPath) ? file_get_contents($apacheRulesPath) : false;
+    $assert(is_string($apacheRules) && $apacheRules !== '', 'release package is missing its Apache/LiteSpeed rewrite rules');
+    foreach ([
+        'Options -Indexes',
+        'DirectoryIndex index.php',
+        'RewriteEngine On',
+        'RewriteRule (^|/)\\. - [F,L]',
+        'RewriteCond %{REQUEST_FILENAME} -f [OR]',
+        'RewriteRule ^ index.php [QSA,L]',
+    ] as $apacheDirective) {
+        $assert(str_contains($apacheRules, $apacheDirective), 'packaged Apache/LiteSpeed rules are incomplete: ' . $apacheDirective);
+    }
 
     $shim = <<<'PHP'
 <?php
@@ -140,7 +153,7 @@ require $privateRoot . '/public/health.php';
 PHP;
     $assert(file_put_contents($webRoot . '/index.php', $shim) !== false, 'front-controller shim could not be written');
     $assert(file_put_contents($webRoot . '/health.php', $healthShim) !== false, 'health shim could not be written');
-    $assert(file_put_contents($webRoot . '/.htaccess', "Options -Indexes\nRewriteEngine On\nRewriteCond %{REQUEST_FILENAME} -f [OR]\nRewriteCond %{REQUEST_FILENAME} -d\nRewriteRule ^ - [L]\nRewriteRule ^ index.php [QSA,L]\n") !== false, 'Apache routing fixture could not be written');
+    $assert(copy($apacheRulesPath, $webRoot . '/.htaccess'), 'packaged Apache/LiteSpeed rules could not be installed in public_html');
 
     $routerPath = $temporary . '/public-html-router.php';
     $router = '<?php $docroot = ' . var_export($webRoot, true) . '; '

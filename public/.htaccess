@@ -1,0 +1,14 @@
+Options -Indexes
+DirectoryIndex index.php
+
+RewriteEngine On
+
+# Keep hidden files private, while allowing ACME's public challenge directory.
+RewriteCond %{REQUEST_URI} !^/\.well-known(?:/|$) [NC]
+RewriteRule (^|/)\. - [F,L]
+
+# Serve files in public/ directly and route application paths through PHP.
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+RewriteRule ^ index.php [QSA,L]

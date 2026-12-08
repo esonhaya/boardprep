@@ -560,12 +560,19 @@ The generic failure response does not print the configured path. The private
 app's front controller keeps its own `__DIR__` paths, so it boots from outside
 the document root.
 
-For Apache with rewrite overrides enabled, the document-root `.htaccess` can
-use:
+The release package includes `public/.htaccess`. Use that file unchanged when
+`public/` is the document root. For a fixed `public_html` document root, copy
+that same file into `public_html/.htaccess`. It disables directory listings,
+serves existing public files directly, routes application paths to `index.php`,
+and denies hidden paths while allowing `.well-known/` certificate challenges.
+Its rules are:
 
 ```apache
 Options -Indexes
+DirectoryIndex index.php
 RewriteEngine On
+RewriteCond %{REQUEST_URI} !^/\.well-known(?:/|$) [NC]
+RewriteRule (^|/)\. - [F,L]
 RewriteCond %{REQUEST_FILENAME} -f [OR]
 RewriteCond %{REQUEST_FILENAME} -d
 RewriteRule ^ - [L]

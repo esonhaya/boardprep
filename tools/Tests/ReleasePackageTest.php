@@ -247,6 +247,7 @@ PHP;
     $packageRoot = substr($prefix, 0, strpos($prefix, '/') + 1);
     $required = [
         'RELEASE_MANIFEST.json',
+        'public/.htaccess',
         'public/index.php',
         'app/Core/App.php',
         'storage/board-concept-coverage.json',
@@ -272,6 +273,17 @@ PHP;
     ];
     foreach ($required as $path) {
         $assert(isset($entriesOne[$packageRoot . $path]), "required package file missing: {$path}");
+    }
+    $apacheRules = (string) $packageArchive->getFromName($packageRoot . 'public/.htaccess');
+    foreach ([
+        'Options -Indexes',
+        'DirectoryIndex index.php',
+        'RewriteEngine On',
+        'RewriteRule (^|/)\\. - [F,L]',
+        'RewriteCond %{REQUEST_FILENAME} -f [OR]',
+        'RewriteRule ^ index.php [QSA,L]',
+    ] as $apacheDirective) {
+        $assert(str_contains($apacheRules, $apacheDirective), 'shared-hosting rewrite file is incomplete: ' . $apacheDirective);
     }
     foreach (array_keys($entriesOne) as $name) {
         $relative = substr($name, strlen($packageRoot));
