@@ -11,6 +11,7 @@ on:
       - 'docs/release-evidence/browser-workflows.json'
       - 'composer.json'
       - 'composer.lock'
+      - '.github/workflows/**'
       - '.github/workflows/release-gates.yml'
   pull_request:
     paths:
@@ -22,6 +23,7 @@ on:
       - 'docs/release-evidence/browser-workflows.json'
       - 'composer.json'
       - 'composer.lock'
+      - '.github/workflows/**'
       - '.github/workflows/release-gates.yml'
   workflow_dispatch:
 

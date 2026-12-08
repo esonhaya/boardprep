@@ -12,6 +12,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'playwright.config.*'
+      - '.github/workflows/**'
       - '.github/workflows/browser-acceptance.yml'
   pull_request:
     paths:
@@ -24,6 +25,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
       - 'playwright.config.*'
+      - '.github/workflows/**'
       - '.github/workflows/browser-acceptance.yml'
   workflow_dispatch:
 
