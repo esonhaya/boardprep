@@ -88,17 +88,101 @@ try {
         $archive = new ZipArchive();
         $assert($archive->open($path) === true, 'release package cannot be opened');
         $entries = [];
+        $entryOrder = [];
         for ($index = 0; $index < $archive->numFiles; $index++) {
             $name = $archive->getNameIndex($index);
+            $entryOrder[] = $name;
             $entries[$name] = hash('sha256', (string) $archive->getFromIndex($index));
         }
         $archive->close();
         ksort($entries, SORT_STRING);
-        return [$sha, $entries];
+        return [$sha, $entries, $entryOrder];
     };
 
-    $run("{$php} {$tool} --output=" . escapeshellarg($packageOne), $root);
-    [$shaOne, $entriesOne] = $inspectPackage($packageOne);
+    $zipFixtureScript = $temporary . '/build-zip-fixture.php';
+    $zipFixtureProgram = <<<'PHP'
+<?php
+declare(strict_types=1);
+require $argv[1];
+$files = json_decode($argv[3], true, 16, JSON_THROW_ON_ERROR);
+releaseWriteDeterministicPackageZip($argv[2], 'BoardPrepProbe/', $argv[4], $files, $argv[5], (int) $argv[6]);
+PHP;
+    $assert(file_put_contents($zipFixtureScript, $zipFixtureProgram) !== false, 'deterministic ZIP fixture builder could not be created');
+    $fixtureSourceOne = $temporary . '/stage-one';
+    $fixtureSourceTwo = $temporary . '/different-stage-two';
+    $assert(mkdir($fixtureSourceOne, 0700) && mkdir($fixtureSourceTwo, 0700), 'deterministic ZIP fixture staging paths could not be created');
+    $fixtureAlpha = "alpha synthetic member\n";
+    $fixtureZeta = "zeta synthetic member\n";
+    $fixtureManifest = "{\"format\":\"synthetic-release-zip-v1\",\"source\":\"immutable\"}\n";
+    $assert(file_put_contents($fixtureSourceOne . '/zeta.txt', $fixtureZeta) !== false
+        && touch($fixtureSourceOne . '/zeta.txt', 1000000000)
+        && file_put_contents($fixtureSourceOne . '/alpha.txt', $fixtureAlpha) !== false
+        && touch($fixtureSourceOne . '/alpha.txt', 1000000010), 'first deterministic ZIP fixture could not be created');
+    $assert(file_put_contents($fixtureSourceTwo . '/alpha.txt', $fixtureAlpha) !== false
+        && touch($fixtureSourceTwo . '/alpha.txt', 1700000000)
+        && file_put_contents($fixtureSourceTwo . '/zeta.txt', $fixtureZeta) !== false
+        && touch($fixtureSourceTwo . '/zeta.txt', 1700000010), 'second deterministic ZIP fixture could not be created');
+    $fixtureZipOne = $temporary . '/fixture-one.zip';
+    $fixtureZipTwo = $temporary . '/fixture-two.zip';
+    $fixtureTimestamp = (new DateTimeImmutable('2026-12-08T00:38:56+00:00'))->getTimestamp();
+    $fixtureWriter = escapeshellarg($root . '/tools/ReleasePackageZip.php');
+    $fixtureManifestArg = escapeshellarg($fixtureManifest);
+    $fixtureBuildOne = $php . ' ' . escapeshellarg($zipFixtureScript) . ' ' . $fixtureWriter . ' '
+        . escapeshellarg($fixtureZipOne) . ' ' . escapeshellarg(json_encode(['zeta.txt', 'alpha.txt'], JSON_THROW_ON_ERROR)) . ' '
+        . escapeshellarg($fixtureSourceOne) . ' ' . $fixtureManifestArg . ' ' . escapeshellarg((string) $fixtureTimestamp);
+    $fixtureBuildTwo = $php . ' ' . escapeshellarg($zipFixtureScript) . ' ' . $fixtureWriter . ' '
+        . escapeshellarg($fixtureZipTwo) . ' ' . escapeshellarg(json_encode(['alpha.txt', 'zeta.txt'], JSON_THROW_ON_ERROR)) . ' '
+        . escapeshellarg($fixtureSourceTwo) . ' ' . $fixtureManifestArg . ' ' . escapeshellarg((string) $fixtureTimestamp);
+    $fixtureEnvironmentOne = getenv();
+    $fixtureEnvironmentTwo = getenv();
+    if (!is_array($fixtureEnvironmentOne) || !is_array($fixtureEnvironmentTwo)) {
+        throw new RuntimeException('Unable to capture deterministic ZIP fixture environments.');
+    }
+    $fixtureEnvironmentOne['TZ'] = 'Asia/Manila';
+    $fixtureEnvironmentTwo['TZ'] = 'UTC';
+    $run($fixtureBuildOne, $root, $fixtureEnvironmentOne);
+    $run($fixtureBuildTwo, $root, $fixtureEnvironmentTwo);
+    $assert(hash_file('sha256', $fixtureZipOne) === hash_file('sha256', $fixtureZipTwo),
+        'synthetic release ZIP bytes changed with timezone, staging path, source mtimes, or insertion order');
+    putenv('TZ=UTC');
+    date_default_timezone_set('UTC');
+    $fixtureNames = ['BoardPrepProbe/alpha.txt', 'BoardPrepProbe/zeta.txt', 'BoardPrepProbe/RELEASE_MANIFEST.json'];
+    foreach ([$fixtureZipOne, $fixtureZipTwo] as $fixtureZipPath) {
+        $fixtureArchive = new ZipArchive();
+        $assert($fixtureArchive->open($fixtureZipPath) === true, 'synthetic deterministic ZIP cannot be reopened');
+        $actualNames = [];
+        for ($index = 0; $index < $fixtureArchive->numFiles; $index++) {
+            $actualNames[] = $fixtureArchive->getNameIndex($index);
+            $stat = $fixtureArchive->statIndex($index);
+            $opsys = 0;
+            $attributes = 0;
+            $assert(is_array($stat) && ($stat['mtime'] ?? null) === $fixtureTimestamp
+                && ($stat['comp_method'] ?? null) === ZipArchive::CM_DEFLATE,
+                'synthetic ZIP timestamp or compression method is not canonical');
+            $assert($fixtureArchive->getExternalAttributesIndex($index, $opsys, $attributes)
+                && $opsys === ZipArchive::OPSYS_UNIX && ($attributes >> 16) === 0100666,
+                'synthetic ZIP creator platform or file permissions are not canonical');
+        }
+        $assert($actualNames === $fixtureNames, 'synthetic ZIP members are not in canonical order');
+        $assert($fixtureArchive->getFromName('BoardPrepProbe/alpha.txt') === $fixtureAlpha
+            && $fixtureArchive->getFromName('BoardPrepProbe/zeta.txt') === $fixtureZeta
+            && $fixtureArchive->getFromName('BoardPrepProbe/RELEASE_MANIFEST.json') === $fixtureManifest,
+            'synthetic ZIP member or manifest bytes changed');
+        $assert($fixtureArchive->getArchiveComment() === false || $fixtureArchive->getArchiveComment() === '',
+            'synthetic ZIP unexpectedly has an archive comment');
+        $fixtureArchive->close();
+    }
+    echo "[PASS] Synthetic ZIP bytes are invariant across process TZ, staging path, file mtimes, and creation order; UTC timestamp, sorted paths, DEFLATE, Unix attributes, member contents, and manifest are verified.\n";
+
+    $packageEnvironmentOne = getenv();
+    $packageEnvironmentTwo = getenv();
+    if (!is_array($packageEnvironmentOne) || !is_array($packageEnvironmentTwo)) {
+        throw new RuntimeException('Unable to capture release package build environments.');
+    }
+    $packageEnvironmentOne['TZ'] = 'Asia/Manila';
+    $packageEnvironmentTwo['TZ'] = 'UTC';
+    $run("{$php} {$tool} --output=" . escapeshellarg($packageOne), $root, $packageEnvironmentOne);
+    [$shaOne, $entriesOne, $entryOrderOne] = $inspectPackage($packageOne);
     $assert(is_file($evidenceOne), 'release builder did not write its external build-evidence manifest');
     $buildEvidence = json_decode((string) file_get_contents($evidenceOne), true, 512, JSON_THROW_ON_ERROR);
     $assert(($buildEvidence['source_sha'] ?? null) === trim((string) shell_exec('git -C ' . escapeshellarg($root) . ' rev-parse HEAD')), 'build evidence source SHA does not match the committed package tree');
@@ -107,10 +191,16 @@ try {
     $assert(($buildEvidence['deployment_status'] ?? '') === 'NOT_DEPLOYED'
         && ($buildEvidence['hosted_verification'] ?? '') === 'NOT_RUN_BY_PACKAGE_BUILDER', 'package builder overstated deployment or hosted evidence');
     $assert(unlink($packageOne), 'first release package could not be removed after its digest was captured');
-    $run("{$php} {$tool} --output=" . escapeshellarg($packageTwo), $root);
-    [$shaTwo, $entriesTwo] = $inspectPackage($packageTwo);
+    $run("{$php} {$tool} --output=" . escapeshellarg($packageTwo), $root, $packageEnvironmentTwo);
+    [$shaTwo, $entriesTwo, $entryOrderTwo] = $inspectPackage($packageTwo);
     $assert(is_string($shaOne) && $shaOne === $shaTwo, 'repeated package builds differ byte-for-byte');
     $assert($entriesOne === $entriesTwo, 'normalized package inventories differ');
+    $manifestName = $entryOrderOne[count($entryOrderOne) - 1] ?? null;
+    $canonicalSourceOrder = array_slice($entryOrderOne, 0, -1);
+    sort($canonicalSourceOrder, SORT_STRING);
+    $assert($entryOrderOne === $entryOrderTwo && ($entryOrderTwo[count($entryOrderTwo) - 1] ?? null) === $manifestName
+        && $canonicalSourceOrder === array_slice($entryOrderOne, 0, -1),
+        'release ZIP member order is not canonical with the manifest last');
     if ($workingTreeVendorProbeCreated && is_file($workingTreeVendorProbe)) {
         $assert(unlink($workingTreeVendorProbe), 'working-tree vendor source probe could not be removed after packaging');
         $workingTreeVendorProbeCreated = false;
