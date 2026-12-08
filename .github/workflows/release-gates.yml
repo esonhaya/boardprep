@@ -374,6 +374,7 @@ jobs:
           php -d memory_limit=1G tools/release.php \
             --output="$package" --evidence="$build_evidence" \
             > "$package_dir/build.log" 2>&1
+          printf 'BOARDPREP_RELEASE_PACKAGE=%s\n' "$package" >> "$GITHUB_ENV"
           php -r '
             $sha = $argv[1]; $package = $argv[2]; $evidencePath = $argv[3]; $output = $argv[4];
             $evidence = json_decode((string) file_get_contents($evidencePath), true, 512, JSON_THROW_ON_ERROR);
@@ -409,7 +410,7 @@ jobs:
           mkdir -p "$test_dir"
           set +e
           php -d memory_limit=1G tools/Tests/SharedHostingPublicHtmlSimulationTest.php \
-            --artifact="$package" > "$test_dir/test.log" 2>&1
+            --artifact="$BOARDPREP_RELEASE_PACKAGE" > "$test_dir/test.log" 2>&1
           status=$?
           set -e
           printf 'exit_code=%s\n' "$status" > "$test_dir/test.status"
