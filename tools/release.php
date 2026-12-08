@@ -16,6 +16,7 @@ declare(strict_types=1);
  */
 
 $root = dirname(__DIR__);
+require_once __DIR__ . '/ReleasePackageZip.php';
 $releaseConfig = is_file($root . '/config/release.php') ? (array) require $root . '/config/release.php' : [];
 $productVersion = (string) ($releaseConfig['product_version'] ?? '1.0.0');
 $releaseTag = (string) ($releaseConfig['release_tag'] ?? 'v1.0.0');
@@ -563,27 +564,8 @@ try {
     ];
     $manifestJson = json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . PHP_EOL;
 
-    $zip = new ZipArchive();
-    if ($zip->open($output, ZipArchive::CREATE | ZipArchive::EXCL) !== true) {
-        releaseFail("Unable to create package: {$output}");
-    }
     $mtime = $commitDate !== '' ? strtotime($commitDate) : 0;
-    foreach ($includedFiles as $path) {
-        $contents = file_get_contents($tree . '/' . $path);
-        if ($contents === false || !$zip->addFromString($prefix . $path, $contents)) {
-            $zip->close();
-            releaseFail("Unable to add package file: {$path}");
-        }
-        $zip->setMtimeName($prefix . $path, $mtime ?: 0);
-        $zip->setCompressionName($prefix . $path, ZipArchive::CM_DEFLATE, 9);
-    }
-    $manifestPath = $prefix . 'RELEASE_MANIFEST.json';
-    $zip->addFromString($manifestPath, $manifestJson);
-    $zip->setMtimeName($manifestPath, $mtime ?: 0);
-    $zip->setCompressionName($manifestPath, ZipArchive::CM_DEFLATE, 9);
-    if (!$zip->close()) {
-        releaseFail('Unable to finalize package archive.');
-    }
+    releaseWriteDeterministicPackageZip($output, $prefix, $tree, $includedFiles, $manifestJson, $mtime ?: 0);
 
     $buildEvidence = [
         'schema_version' => 1,
