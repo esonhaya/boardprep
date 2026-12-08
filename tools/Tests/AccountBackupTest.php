@@ -251,15 +251,6 @@ try {
     accountBackupThrows(static fn() => AccountRestoreService::validatePayload($identityFreeSocialPayload), 'RESTORE_CREDENTIAL_INVALID');
     echo "[PASS] Non-Sodium restore schema contracts accept legacy password-only and current multi-provider social-only profiles while rejecting invalid identity sets.\n";
 
-    if (!AccountBackupCrypto::available()) {
-        accountBackupThrows(
-            static fn() => AccountBackupCrypto::encrypt('synthetic', $passphrase),
-            'DEPENDENCY_MISSING'
-        );
-        echo "[PASS] ext-sodium is unavailable in this PHP runtime and account backup fails closed with DEPENDENCY_MISSING (storage driver={$driver}).\n";
-        return;
-    }
-
     $password = 'Batch693 synthetic backup account password';
     $registered = (new AccountService())->register('batch693-backup', $password);
     $repository = new AccountRepository();
@@ -274,6 +265,7 @@ try {
     $account = $repository->findByUsername('batch693-backup');
     accountBackupAssert(is_array($account) && count((array) ($account['social_identities'] ?? [])) === 2,
         'The linked password account did not retain both supported provider identities.');
+    echo "[PASS] Synthetic password account linked distinct Google and Facebook identities while preserving its account and learner identities (storage driver={$driver}).\n";
 
     $facebookPassword = 'Batch693 synthetic Facebook backup password';
     $facebookPasswordRegistration = (new AccountService())->register('batch693-facebook-backup', $facebookPassword);
@@ -285,7 +277,8 @@ try {
     $facebookPasswordAccount = $repository->findByUsername('batch693-facebook-backup');
     accountBackupAssert($repository->linkProviderIdentity(
         (string) $facebookPasswordAccount['account_id'], 'facebook', 'synthetic-facebook-subject-776', gmdate(DATE_ATOM)
-    ) === 'identity_in_use', 'A Facebook provider identity was linked to more than one account.');
+    ) === 'provider_already_linked', 'A Facebook-linked account accepted a second Facebook authentication method.');
+    echo "[PASS] Facebook-linked password account rejects a second Facebook identity (storage driver={$driver}).\n";
 
     $socialService = new SocialAccountService($repository);
     $googleOnly = $socialService->authenticate('google', 'synthetic-google-only-subject');
@@ -300,12 +293,35 @@ try {
     $facebookOnlyAccount = $repository->findById((string) $facebookOnly['account_id']);
     accountBackupAssert(is_array($googleOnlyAccount) && is_array($facebookOnlyAccount),
         'Synthetic social-only account records were not persisted.');
+    $duplicateFacebookResult = $repository->linkProviderIdentity(
+        (string) $googleOnlyAccount['account_id'], 'facebook', 'synthetic-facebook-subject-776', gmdate(DATE_ATOM)
+    );
+    $facebookSubjectOwner = $repository->findByProviderIdentity('facebook', 'synthetic-facebook-subject-776');
+    $googleOnlyAfterDuplicate = $repository->findById((string) $googleOnlyAccount['account_id']);
+    accountBackupAssert($duplicateFacebookResult === 'identity_in_use'
+        && ($facebookSubjectOwner['account_id'] ?? null) === $account['account_id']
+        && count((array) ($googleOnlyAfterDuplicate['social_identities'] ?? [])) === 1
+        && (($googleOnlyAfterDuplicate['social_identities'][0]['provider'] ?? null) === 'google'),
+        'A Facebook subject already owned by another account was transferred or linked twice.');
+    echo "[PASS] Duplicate Facebook subject is rejected as identity_in_use and its original account owner remains unchanged (storage driver={$driver}).\n";
 
     $legacyPassword = 'Batch693 synthetic legacy archive password';
     $legacyRegistration = (new AccountService())->register('batch693-legacy-backup', $legacyPassword);
     $legacyAccount = $repository->findByUsername('batch693-legacy-backup');
     accountBackupAssert(is_array($legacyAccount) && is_array($legacyRegistration['account']),
         'Synthetic legacy password-only account could not be created.');
+    accountBackupAssert(($legacyAccount['social_identities'] ?? []) === [],
+        'Legacy password-only account fixture unexpectedly has a provider identity.');
+    echo "[PASS] Synthetic Google-only, Facebook-only, and legacy password-only account fixtures were created (storage driver={$driver}).\n";
+
+    if (!AccountBackupCrypto::available()) {
+        accountBackupThrows(
+            static fn() => AccountBackupCrypto::encrypt('synthetic', $passphrase),
+            'DEPENDENCY_MISSING'
+        );
+        echo "[PASS] ext-sodium is unavailable in this PHP runtime and account backup fails closed with DEPENDENCY_MISSING (storage driver={$driver}); encrypted scenarios did not execute.\n";
+        return;
+    }
     $learnerId = (string) $account['learner_id'];
     App::storage()->create('attempts', [
         'id' => 'batch693-backup-attempt',
@@ -438,6 +454,7 @@ try {
                 'Encrypted ' . $profileName . ' archive exposed a credential, recovery code, identity, or provider subject.');
         }
         $profileArchives[$profileName] = ['path' => $profileBackupPath, 'archive' => $profileArchive, 'payload' => $profilePayload];
+        echo "[PASS] Sodium encrypted {$profileName} profile preserves stable identities and recovery hashes without exposing fixture secrets (storage driver={$driver}).\n";
     }
     accountBackupAssert($archive !== $archiveTwo, 'Independent backups reused identical encrypted data, salt, or nonce.');
     $envelopeOne = json_decode($archive, true, 32, JSON_THROW_ON_ERROR);
@@ -500,6 +517,7 @@ try {
         && ($decodedPayload['account']['password_hash'] ?? null) === $account['password_hash']
         && ($decodedPayload['account']['recovery_code_hashes'] ?? null) === $account['recovery_code_hashes'],
         'Encrypted backup did not preserve both linked providers, password hash, and recovery hashes under the current credential schema.');
+    echo "[PASS] Sodium encrypted linked-password profile preserves Google and Facebook subjects, stable account/learner IDs, and recovery credential hashes (storage driver={$driver}).\n";
 
     $legacyAccountFields = array_intersect_key($legacyAccount, array_flip([
         'account_id', 'learner_id', 'username', 'password_hash', 'created_at', 'updated_at',
@@ -517,6 +535,7 @@ try {
     accountBackupAssert(($legacyVerified['schema_version'] ?? null) === 1
         && !array_key_exists('social_identities', (array) $legacyPayload['account']),
         'The encrypted legacy password-only archive was not accepted as schema version 1.');
+    echo "[PASS] Sodium encrypted legacy password-only schema-v1 archive verifies and excludes provider identities (storage driver={$driver}).\n";
     foreach (array_merge((array) $legacyRegistration['recovery_codes'], [
         $legacyPassword,
         (string) $legacyAccount['password_hash'],
@@ -655,6 +674,7 @@ try {
             $sourceHashes,
             'Recovered Batch693 ' . str_replace('-', ' ', $profileName) . ' password'
         );
+        echo "[PASS] Sodium restored {$profileName} profile preserves authentication methods, consumes recovery once, authenticates synthetically, and leaves source storage unchanged (storage driver={$driver}).\n";
     }
 
     $legacyDestination = $restoreParent . '/restored-legacy-password-only';
@@ -671,6 +691,7 @@ try {
         $sourceHashes,
         'Recovered Batch693 legacy password'
     );
+    echo "[PASS] Sodium restored legacy password-only archive atomically and preserved its account and learner identity (storage driver={$driver}).\n";
     accountBackupAssert(accountBackupTreeHashes($storage) === $sourceHashes,
         'One or more current or legacy restores changed source application storage.');
 
