@@ -18,6 +18,8 @@ $temporary = rtrim($temporaryRoot, DIRECTORY_SEPARATOR) . '/boardprep-release-te
 $packageOne = $temporary . '/build-one.zip';
 $evidenceOne = $packageOne . '.evidence.json';
 $packageTwo = $temporary . '/build-two.zip';
+$evidenceTwo = $packageTwo . '.evidence.json';
+$preserveDirectory = trim((string) (getenv('BOARDPREP_RELEASE_TEST_ARTIFACT_DIRECTORY') ?: ''));
 
 $removeTree = static function (string $directory) use (&$removeTree): void {
     if (!is_dir($directory)) {
@@ -186,21 +188,52 @@ PHP;
     $assert(is_file($evidenceOne), 'release builder did not write its external build-evidence manifest');
     $buildEvidence = json_decode((string) file_get_contents($evidenceOne), true, 512, JSON_THROW_ON_ERROR);
     $assert(($buildEvidence['source_sha'] ?? null) === trim((string) shell_exec('git -C ' . escapeshellarg($root) . ' rev-parse HEAD')), 'build evidence source SHA does not match the committed package tree');
+    $assert(($buildEvidence['build_sha'] ?? null) === ($buildEvidence['source_sha'] ?? null), 'first package build SHA does not match its exact source SHA');
     $assert(($buildEvidence['package']['sha256'] ?? null) === $shaOne, 'build evidence package digest does not match the actual archive');
     $assert(($buildEvidence['package']['bytes'] ?? null) === filesize($packageOne), 'build evidence package byte count does not match the archive');
     $assert(($buildEvidence['deployment_status'] ?? '') === 'NOT_DEPLOYED'
         && ($buildEvidence['hosted_verification'] ?? '') === 'NOT_RUN_BY_PACKAGE_BUILDER', 'package builder overstated deployment or hosted evidence');
+    if ($preserveDirectory !== '') {
+        if (!is_dir($preserveDirectory) && !mkdir($preserveDirectory, 0700, true) && !is_dir($preserveDirectory)) {
+            throw new RuntimeException('release build evidence directory could not be created');
+        }
+        $assert(copy($packageOne, $preserveDirectory . '/build-one.zip')
+            && copy($evidenceOne, $preserveDirectory . '/build-one.evidence.json'),
+            'first exact-candidate release build artifacts could not be preserved');
+    }
     $assert(unlink($packageOne), 'first release package could not be removed after its digest was captured');
-    $run("{$php} {$tool} --output=" . escapeshellarg($packageTwo), $root, $packageEnvironmentTwo);
+    $run("{$php} {$tool} --output=" . escapeshellarg($packageTwo) . ' --evidence=' . escapeshellarg($evidenceTwo), $root, $packageEnvironmentTwo);
     [$shaTwo, $entriesTwo, $entryOrderTwo] = $inspectPackage($packageTwo);
     $assert(is_string($shaOne) && $shaOne === $shaTwo, 'repeated package builds differ byte-for-byte');
     $assert($entriesOne === $entriesTwo, 'normalized package inventories differ');
+    $buildEvidenceTwo = json_decode((string) file_get_contents($evidenceTwo), true, 512, JSON_THROW_ON_ERROR);
+    $assert(($buildEvidenceTwo['source_sha'] ?? null) === ($buildEvidence['source_sha'] ?? null)
+        && ($buildEvidenceTwo['build_sha'] ?? null) === ($buildEvidence['source_sha'] ?? null)
+        && ($buildEvidenceTwo['package']['sha256'] ?? null) === $shaTwo
+        && ($buildEvidenceTwo['package']['bytes'] ?? null) === filesize($packageTwo),
+        'second package build evidence does not verify the same exact source SHA and archive bytes');
     $manifestName = $entryOrderOne[count($entryOrderOne) - 1] ?? null;
     $canonicalSourceOrder = array_slice($entryOrderOne, 0, -1);
     sort($canonicalSourceOrder, SORT_STRING);
     $assert($entryOrderOne === $entryOrderTwo && ($entryOrderTwo[count($entryOrderTwo) - 1] ?? null) === $manifestName
         && $canonicalSourceOrder === array_slice($entryOrderOne, 0, -1),
         'release ZIP member order is not canonical with the manifest last');
+    if ($preserveDirectory !== '') {
+        $assert(copy($packageTwo, $preserveDirectory . '/build-two.zip')
+            && copy($evidenceTwo, $preserveDirectory . '/build-two.evidence.json'),
+            'second exact-candidate release build artifacts could not be preserved');
+        $preservedBuilds = [
+            'source_sha' => $buildEvidence['source_sha'] ?? null,
+            'build_one' => ['sha256' => $shaOne, 'bytes' => $buildEvidence['package']['bytes'] ?? null, 'evidence' => 'build-one.evidence.json'],
+            'build_two' => ['sha256' => $shaTwo, 'bytes' => filesize($packageTwo), 'evidence' => 'build-two.evidence.json'],
+        ];
+        $assert(file_put_contents(
+            $preserveDirectory . '/builds.json',
+            json_encode($preservedBuilds, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . PHP_EOL,
+            LOCK_EX
+        ) !== false, 'release build evidence manifest could not be written');
+    }
+    echo "[PASS] Exact-candidate package builds are byte-identical: build_one={$shaOne} build_two={$shaTwo} source_sha=" . ($buildEvidence['source_sha'] ?? 'UNKNOWN') . ".\n";
     if ($workingTreeVendorProbeCreated && is_file($workingTreeVendorProbe)) {
         $assert(unlink($workingTreeVendorProbe), 'working-tree vendor source probe could not be removed after packaging');
         $workingTreeVendorProbeCreated = false;
