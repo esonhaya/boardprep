@@ -34,6 +34,41 @@ if ($detail['status'] !== 200 || !str_contains($detail['output'], 'Current answe
     throw new RuntimeException('The local question audit detail view could not render the inspected question (HTTP '
         . $detail['status'] . '): ' . substr(strip_tags($detail['output']), 0, 360));
 }
+$storage = new \App\Storage\JsonStorage($http->storagePath());
+$storage->replace('question-audit-findings', [[
+    'id' => 'finding-export-fixture', 'question_key' => 'CANONICAL:' . (string) $question['id'],
+    'question_id' => (string) $question['id'], 'source' => 'CANONICAL', 'approval_state' => 'ACTIVE',
+    'board_id' => 'let', 'subject_id' => 'english', 'topic_id' => 'grammar',
+    'category' => 'STRUCTURAL_INTEGRITY', 'code' => 'INVALID_ANSWER_KEY', 'severity' => 'CRITICAL',
+    'classification' => 'AUTOMATED_CONFIRMED_DEFECT', 'status' => 'STALE', 'severity_reason' => 'Synthetic export severity basis.',
+    'evidence' => 'Synthetic export evidence.', 'reason' => 'Synthetic export reason.',
+    'audit_version' => \App\Services\Question\QuestionAuditService::RULE_VERSION,
+    'detected_at' => '2026-12-01T00:00:00+00:00', 'last_seen_at' => '2026-12-02T00:00:00+00:00',
+    'content_fingerprint' => str_repeat('a', 64), 'duplicate_group' => '',
+]]);
+$storage->replace('question-audit-review-state', [[
+    'id' => 'CANONICAL:' . (string) $question['id'], 'review_status' => 'QUALIFIED_REVIEW_REQUIRED',
+    'review_category' => 'STRUCTURAL_INTEGRITY', 'assigned_reviewer' => 'synthetic-reviewer',
+    'source_status' => 'SOURCE_VERIFICATION_REQUIRED',
+]]);
+$csv = $http->request('GET', '/question-audit/export', ['format' => 'csv'], [], $local);
+$csvRows = array_map(static fn(string $line): array => str_getcsv($line, ',', '"', ''), preg_split('/\r?\n/', trim((string) $csv['output'])) ?: []);
+if ($csv['status'] !== 200 || count($csvRows) < 2
+    || $csvRows[0][0] !== 'finding_id'
+    || !in_array('finding_status', $csvRows[0], true)
+    || !in_array('verification_classification', $csvRows[0], true)) {
+    throw new RuntimeException('The authorized CSV export omitted stable finding identifiers, status, or classification (HTTP '
+        . $csv['status'] . ', exit ' . $csv['exitCode'] . ', output ' . substr((string) $csv['output'], 0, 240)
+        . ', stderr ' . substr((string) $csv['stderr'], 0, 240) . ').');
+}
+$csvIndexes = array_flip($csvRows[0]);
+$csvFinding = $csvRows[1];
+if (($csvFinding[$csvIndexes['finding_id']] ?? '') !== 'finding-export-fixture'
+    || ($csvFinding[$csvIndexes['finding_status']] ?? '') !== 'STALE'
+    || ($csvFinding[$csvIndexes['review_status']] ?? '') !== 'QUALIFIED_REVIEW_REQUIRED'
+    || ($csvFinding[$csvIndexes['source_status']] ?? '') !== 'SOURCE_VERIFICATION_REQUIRED') {
+    throw new RuntimeException('The CSV export confused finding state with reviewer or source-review state.');
+}
 $deniedPage = $http->request('GET', '/question-audit', [], [], $remote);
 if ($deniedPage['status'] !== 404) {
     throw new RuntimeException('A non-loopback host could access the Question Audit Center.');

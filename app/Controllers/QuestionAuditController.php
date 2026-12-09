@@ -201,14 +201,22 @@ final class QuestionAuditController extends BaseDeveloperController
         header('Content-Type: text/csv; charset=utf-8');
         header('Content-Disposition: attachment; filename="boardprep-question-audit.csv"');
         $out = fopen('php://output', 'wb');
-        fputcsv($out, ['question_id', 'board', 'subject', 'topic', 'finding_category', 'finding_code', 'severity', 'severity_basis', 'evidence', 'verification_status', 'review_status', 'proposed_correction_status', 'audit_timestamp', 'question_fingerprint']);
+        fputcsv($out, [
+            'finding_id', 'question_key', 'source', 'question_id', 'approval_state', 'board_id', 'subject_id', 'topic_id',
+            'finding_category', 'finding_code', 'severity', 'verification_classification', 'finding_status', 'review_status',
+            'review_category', 'assigned_reviewer', 'source_status', 'proposed_correction_status', 'duplicate_group',
+            'evidence', 'reason', 'severity_basis', 'audit_version', 'detected_at', 'last_seen_at', 'question_fingerprint',
+        ], ',', '"', '');
         foreach ($rows as $row) {
             $values = [
-                $row['question_id'] ?? '', $row['board_id'] ?? '', $row['subject_id'] ?? '', $row['topic_id'] ?? '',
-                $row['category'] ?? '', $row['code'] ?? '', $row['severity'] ?? '', $row['severity_reason'] ?? '', $row['evidence'] ?? '',
-                $row['classification'] ?? '', $row['status'] ?? '', $row['proposal_status'] ?? 'NONE', $row['detected_at'] ?? '', $row['content_fingerprint'] ?? '',
+                $row['id'] ?? '', $row['question_key'] ?? '', $row['source'] ?? '', $row['question_id'] ?? '', $row['approval_state'] ?? '',
+                $row['board_id'] ?? '', $row['subject_id'] ?? '', $row['topic_id'] ?? '', $row['category'] ?? '', $row['code'] ?? '',
+                $row['severity'] ?? '', $row['classification'] ?? '', $row['status'] ?? '', $row['review_status'] ?? 'NOT_REVIEWED',
+                $row['review_category'] ?? '', $row['assigned_reviewer'] ?? '', $row['source_status'] ?? '', $row['proposal_status'] ?? 'NONE',
+                $row['duplicate_group'] ?? '', $row['evidence'] ?? '', $row['reason'] ?? '', $row['severity_reason'] ?? '',
+                $row['audit_version'] ?? '', $row['detected_at'] ?? '', $row['last_seen_at'] ?? '', $row['content_fingerprint'] ?? '',
             ];
-            fputcsv($out, array_map([self::class, 'csvCell'], $values));
+            fputcsv($out, array_map([self::class, 'csvCell'], $values), ',', '"', '');
         }
         fclose($out);
         exit;

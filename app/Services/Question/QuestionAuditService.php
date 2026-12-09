@@ -677,6 +677,7 @@ final class QuestionAuditService
             $finding['review_status'] = (string) ($review['review_status'] ?? 'NOT_REVIEWED');
             $finding['review_category'] = (string) ($review['review_category'] ?? '');
             $finding['assigned_reviewer'] = (string) ($review['assigned_reviewer'] ?? '');
+            $finding['source_status'] = (string) ($review['source_status'] ?? '');
             $finding['proposal_status'] = $proposalStatus[(string) ($finding['question_id'] ?? '')] ?? 'NONE';
             if ($this->matchesFinding($finding, $filters)) $rows[] = $finding;
         }
