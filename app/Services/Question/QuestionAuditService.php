@@ -255,7 +255,9 @@ final class QuestionAuditService
             'subject_breakdown' => array_values($subjects),
             'proposal_workflow_states' => $inventory['proposal_workflow_states'],
             'boards' => array_values($boards),
-            'active_run' => is_array($run) && in_array(($run['status'] ?? ''), ['RUNNING', 'CANCELLED'], true) ? $this->runProgress($run) : null,
+            'active_run' => is_array($run) && in_array(($run['status'] ?? ''), ['RUNNING', 'CANCELLED'], true)
+                ? $this->runProgress($run) + ['rule_version_mismatch' => ($run['audit_version'] ?? '') !== self::RULE_VERSION]
+                : null,
             'last_successful_audit' => $this->lastSuccessfulAudit($run),
             'audit_version' => self::RULE_VERSION,
             'audit_rule_count' => count(self::ruleRegistry()),
@@ -270,7 +272,15 @@ final class QuestionAuditService
     {
         return $this->withLock(function () use ($filters, $mode, $selectedIds): array {
             $active = $this->currentRun();
-            if (is_array($active) && in_array(($active['status'] ?? ''), ['RUNNING', 'CANCELLED'], true)) throw new RuntimeException('AUDIT_RUN_ALREADY_ACTIVE');
+            $supersededRun = null;
+            if (is_array($active) && in_array(($active['status'] ?? ''), ['RUNNING', 'CANCELLED'], true)) {
+                if (($active['audit_version'] ?? '') === self::RULE_VERSION) throw new RuntimeException('AUDIT_RUN_ALREADY_ACTIVE');
+                $active['status'] = 'SUPERSEDED_RULE_VERSION_CHANGED';
+                $active['completed_at'] = null;
+                $active['superseded_at'] = gmdate(DATE_ATOM);
+                $active['superseded_reason'] = 'A different audit rule version cannot safely resume this checkpoint.';
+                $supersededRun = $active;
+            }
             $inventory = $this->inventory(true);
             if ($inventory['error'] !== '') throw new RuntimeException('QUESTION_INVENTORY_UNAVAILABLE:' . $inventory['error']);
             $records = $this->indexById($this->storage->all(self::RECORDS));
@@ -347,6 +357,12 @@ final class QuestionAuditService
             }
             if ($items === []) throw new RuntimeException('AUDIT_SCOPE_HAS_NO_QUESTIONS');
             $runId = 'audit-' . gmdate('Ymd\THis\Z') . '-' . bin2hex(random_bytes(5));
+            if ($supersededRun !== null) {
+                $supersededRun['superseded_by'] = $runId;
+                $historyRun = $supersededRun;
+                $historyRun['id'] = (string) $supersededRun['run_id'];
+                $this->upsert(self::RUNS, $historyRun);
+            }
             foreach ($items as $offset => &$item) {
                 $item['id'] = $runId . '-' . $offset;
                 $item['run_id'] = $runId;
@@ -375,6 +391,7 @@ final class QuestionAuditService
         return $this->withLock(function () use ($limit): array {
             $run = $this->currentRun();
             if (!is_array($run)) throw new RuntimeException('NO_ACTIVE_AUDIT_RUN');
+            if (($run['audit_version'] ?? '') !== self::RULE_VERSION) throw new RuntimeException('AUDIT_RUN_RULE_VERSION_CHANGED_RESTART_REQUIRED');
             if (($run['status'] ?? '') === 'CANCELLED') {
                 $run['status'] = 'RUNNING';
                 $run['completed_at'] = null;

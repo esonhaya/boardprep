@@ -37,6 +37,7 @@ $metrics = [
 $activeRun = is_array($summary['active_run'] ?? null) ? $summary['active_run'] : null;
 $runIsRunning = ($activeRun['status'] ?? '') === 'RUNNING';
 $runIsCancelled = ($activeRun['status'] ?? '') === 'CANCELLED';
+$runRuleMismatch = !empty($activeRun['rule_version_mismatch']);
 $queryForPage = static function (int $number) use ($filters, $page): string {
     $query = $filters + ['sort' => $page['sort'] ?? 'PRIORITY', 'per_page' => $page['per_page'] ?? 25];
     $query['page'] = $number;
@@ -130,11 +131,12 @@ $questionPageUrl = static function (int $number) use ($questionQuery, $questionL
             <label>Subject<select name="subject"><option value="">Choose a subject</option><?php foreach ((array) ($catalog['subjects'] ?? []) as $subject): ?><option value="<?= $escape($subject) ?>"><?= $escape($subject) ?></option><?php endforeach; ?></select></label>
             <label>Question ID<input type="text" name="question_id" inputmode="text" maxlength="100" placeholder="For a single-question run"></label>
         </div>
-        <div class="audit-actions"><button class="button" type="submit" id="audit-start-button"<?= $activeRun !== null ? ' disabled' : '' ?>>Run selected audit</button>
-        <?php if ($activeRun !== null): ?><button class="button button-outline" type="button" id="audit-resume-button" data-run-id="<?= $escape($activeRun['run_id'] ?? '') ?>"><?= $runIsCancelled ? 'Resume from saved checkpoint' : 'Resume active run' ?></button><?php if ($runIsRunning): ?><button class="button button-outline" type="button" id="audit-cancel-button">Cancel after current checkpoint</button><span class="audit-active-run">An audit is in progress.</span><?php elseif ($runIsCancelled): ?><span class="audit-active-run">Audit cancelled at a saved checkpoint. Resume to continue.</span><?php endif; ?><?php endif; ?></div>
+        <div class="audit-actions"><button class="button" type="submit" id="audit-start-button"<?= $activeRun !== null && !$runRuleMismatch ? ' disabled' : '' ?>><?= $runRuleMismatch ? 'Start with current audit rules' : 'Run selected audit' ?></button>
+        <?php if ($activeRun !== null && $runRuleMismatch): ?><span class="audit-active-run" role="status">Run <?= $escape($activeRun['run_id'] ?? '') ?> is incomplete under rules <?= $escape($activeRun['audit_version'] ?? 'unknown') ?>. Starting this run archives its checkpoint and records why it cannot resume safely.</span>
+        <?php elseif ($activeRun !== null): ?><button class="button button-outline" type="button" id="audit-resume-button" data-run-id="<?= $escape($activeRun['run_id'] ?? '') ?>"><?= $runIsCancelled ? 'Resume from saved checkpoint' : 'Resume active run' ?></button><?php if ($runIsRunning): ?><button class="button button-outline" type="button" id="audit-cancel-button">Cancel after current checkpoint</button><span class="audit-active-run">An audit is in progress.</span><?php elseif ($runIsCancelled): ?><span class="audit-active-run">Audit cancelled at a saved checkpoint. Resume to continue.</span><?php endif; ?><?php endif; ?></div>
     </form>
-    <div id="audit-progress-panel" class="audit-progress-panel<?= $activeRun !== null ? ' is-active' : '' ?>" aria-live="polite" data-active="<?= $activeRun !== null ? '1' : '0' ?>" data-status="<?= $escape($activeRun['status'] ?? '') ?>">
-        <div class="audit-progress-top"><strong id="audit-progress-label"><?= $runIsCancelled ? 'Audit cancelled at checkpoint' : ($activeRun !== null ? 'Audit in progress' : 'No active run') ?></strong><span id="audit-progress-percent"><?= (int) ($activeRun['progress_percent'] ?? 0) ?>%</span></div>
+    <div id="audit-progress-panel" class="audit-progress-panel<?= $activeRun !== null ? ' is-active' : '' ?>" aria-live="polite" data-active="<?= $activeRun !== null ? '1' : '0' ?>" data-status="<?= $escape($activeRun['status'] ?? '') ?>" data-rule-mismatch="<?= $runRuleMismatch ? '1' : '0' ?>">
+        <div class="audit-progress-top"><strong id="audit-progress-label"><?= $runRuleMismatch ? 'Incomplete run · rule version changed' : ($runIsCancelled ? 'CANCELLED · checkpoint saved' : ($activeRun !== null ? 'Audit in progress' : 'No active run')) ?></strong><span id="audit-progress-percent"><?= (int) ($activeRun['progress_percent'] ?? 0) ?>%</span></div>
         <progress id="audit-progress" max="100" value="<?= (int) ($activeRun['progress_percent'] ?? 0) ?>"></progress>
         <p id="audit-progress-detail"><?php if ($activeRun !== null): ?><?= number_format((int) ($activeRun['processed'] ?? 0)) ?> processed · <?= number_format((int) ($activeRun['remaining'] ?? 0)) ?> remaining · <?= $escape($activeRun['stage'] ?? '') ?><?php else: ?>Progress, processed/remaining count, stage, and last saved checkpoint appear here.<?php endif; ?></p>
         <p id="audit-progress-error" role="alert"></p>

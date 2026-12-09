@@ -12,6 +12,7 @@
   const error = document.getElementById('audit-progress-error');
   const start = document.getElementById('audit-start-button');
   const csrf = form.querySelector('[name="csrf_token"]')?.value || '';
+  const ruleVersionMismatch = panel.dataset.ruleMismatch === '1';
   let cancelRequested = false;
 
   const post = async (url, values = {}) => {
@@ -132,8 +133,14 @@
     }
   });
 
-  if (panel.dataset.active === '1' && panel.dataset.status === 'RUNNING') attachCancel();
-  if (panel.dataset.active === '1' && panel.dataset.status === 'CANCELLED') {
+  if (panel.dataset.active === '1' && ruleVersionMismatch) {
+    start.disabled = false;
+    document.getElementById('audit-resume-button')?.remove();
+    document.getElementById('audit-cancel-button')?.remove();
+    error.textContent = 'This saved run used a different rule version and cannot resume safely. Start a new run to archive the incomplete checkpoint and continue with the current rules.';
+  }
+  if (panel.dataset.active === '1' && panel.dataset.status === 'RUNNING' && !ruleVersionMismatch) attachCancel();
+  if (panel.dataset.active === '1' && panel.dataset.status === 'CANCELLED' && !ruleVersionMismatch) {
     start.disabled = true;
     error.textContent = 'Resume from the saved checkpoint to continue this audit.';
   }
@@ -160,7 +167,7 @@
     window.location.href = `/question-audit/export?${params.toString()}`;
   });
 
-  if (panel.dataset.active === '1' && !resume) {
+  if (panel.dataset.active === '1' && !resume && !ruleVersionMismatch) {
     error.textContent = 'An audit is active. Reload after confirming the current checkpoint, then use Resume active run.';
   }
 })();

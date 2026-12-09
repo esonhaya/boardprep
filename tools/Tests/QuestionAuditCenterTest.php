@@ -285,6 +285,20 @@ $assert($resumed['status'] === 'RUNNING' && $resumed['processed'] === 1 && $resu
 while ($resumed['status'] === 'RUNNING') $resumed = $audit->processBatch(1);
 $assert($resumed['status'] === 'COMPLETED' && $resumed['processed'] === 1 && $resumed['duplicate_processed'] === 1, 'A resumed cancelled audit did not finish and reconcile.');
 
+$legacyActiveRun = $audit->startRun(['question_id' => '999003', 'source' => 'CANONICAL'], 'question', ['999003']);
+$legacyActiveRecord = $json->find('question-audit-runs', 'current');
+$legacyActiveRecord['audit_version'] = '0.9.0';
+$json->update('question-audit-runs', 'current', $legacyActiveRecord);
+$assert(($audit->summary()['active_run']['rule_version_mismatch'] ?? false) === true, 'The dashboard did not identify an active checkpoint from a different audit rule version.');
+$expectFailure(fn() => $audit->processBatch(1), 'AUDIT_RUN_RULE_VERSION_CHANGED_RESTART_REQUIRED', 'resuming a checkpoint with stale audit rules');
+$replacementRun = $audit->startRun(['question_id' => '999002', 'source' => 'CANONICAL'], 'question', ['999002']);
+$supersededHistory = $json->find('question-audit-runs', (string) $legacyActiveRun['run_id']);
+$assert(($supersededHistory['status'] ?? '') === 'SUPERSEDED_RULE_VERSION_CHANGED'
+    && empty($supersededHistory['completed_at'])
+    && ($supersededHistory['superseded_by'] ?? '') === ($replacementRun['run_id'] ?? ''), 'An obsolete active run was not retained as an incomplete, explicitly superseded history record.');
+while ($replacementRun['status'] === 'RUNNING') $replacementRun = $audit->processBatch(1);
+$assert($replacementRun['status'] === 'COMPLETED', 'A new-rule audit could not start after archiving an incompatible checkpoint.');
+
 $correctionService = new \App\Services\Question\QuestionAuditService($json, $fixture);
 $original = $json->find('questions', '999001');
 $correction = $correctionService->createCorrectionProposal('999001', $reviewerId, [
