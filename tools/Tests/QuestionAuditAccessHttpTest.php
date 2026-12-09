@@ -25,6 +25,7 @@ $question = is_array($questions) ? reset($questions) : null;
 if (!is_array($question) || !isset($question['id'])) {
     throw new RuntimeException('The isolated HTTP fixture has no question for the audit detail route.');
 }
+unset($questions);
 $detail = $http->request('GET', '/question-audit/question', [
     'id' => (string) $question['id'], 'source' => 'CANONICAL',
 ], [], $local);
@@ -69,6 +70,43 @@ if (($csvFinding[$csvIndexes['finding_id']] ?? '') !== 'finding-export-fixture'
     || ($csvFinding[$csvIndexes['source_status']] ?? '') !== 'SOURCE_VERIFICATION_REQUIRED') {
     throw new RuntimeException('The CSV export confused finding state with reviewer or source-review state.');
 }
+$syntheticId = (string) $question['id'];
+$syntheticQuestion = $question;
+$originalSyntheticHash = hash('sha256', json_encode($syntheticQuestion, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+$browserCookies = ['PHPSESSID' => 'question-audit-correction-fixture'];
+$correctionPage = $http->request('GET', '/question-audit/question', [
+    'id' => $syntheticId, 'source' => 'CANONICAL',
+], [], $local, $browserCookies);
+if ($correctionPage['status'] !== 200 || !str_contains($correctionPage['output'], 'Propose a correction')
+    || preg_match('/name="csrf_token"\s+value="([^"]+)"/', $correctionPage['output'], $csrfMatch) !== 1) {
+    throw new RuntimeException('The isolated question inspection view did not expose its correction form and CSRF token.');
+}
+foreach ((array) ($correctionPage['headers'] ?? []) as $header) {
+    if (preg_match('/^Set-Cookie:\s*([A-Za-z0-9_]+)=([^;]+)/i', (string) $header, $cookieMatch) === 1) {
+        $browserCookies[$cookieMatch[1]] = $cookieMatch[2];
+    }
+}
+$correctionResponse = $http->request('POST', '/question-audit/correction', [], [
+    'csrf_token' => html_entity_decode($csrfMatch[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+    'question_id' => $syntheticId,
+    'stem' => 'TEST ONLY: Which fixture option remains selected after review?',
+    'choices' => ['Fixture option A', 'Fixture option B', 'Fixture option C', 'Fixture option D'],
+    'answer' => 'Fixture option D',
+    'explanation' => 'TEST ONLY: The synthetic fixture retains option D for workflow testing.',
+    'subject_id' => 'mathematics', 'topic_id' => 'math-algebra',
+    'reason' => 'Synthetic HTTP fixture verifies the correction route without changing canonical content.',
+    'return' => '/question-audit',
+], $local, $browserCookies);
+$proposalRows = $storage->all('academic-correction-proposals');
+$createdProposals = array_values(array_filter($proposalRows, static fn(array $proposal): bool => ($proposal['question_id'] ?? '') === $syntheticId));
+$afterSynthetic = $storage->find('questions', $syntheticId);
+if ($correctionResponse['status'] !== 303 || !str_contains((string) $correctionResponse['location'], 'proposal=question-audit-correction-')
+    || count($createdProposals) !== 1 || ($createdProposals[0]['production_status'] ?? '') !== 'NONCANONICAL_PENDING_REVIEW'
+    || !is_array($afterSynthetic)
+    || hash('sha256', json_encode($afterSynthetic, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) !== $originalSyntheticHash) {
+    throw new RuntimeException('The website correction route failed to create an unapproved proposal without changing canonical question content (HTTP '
+        . $correctionResponse['status'] . ', location ' . (string) $correctionResponse['location'] . ').');
+}
 $deniedPage = $http->request('GET', '/question-audit', [], [], $remote);
 if ($deniedPage['status'] !== 404) {
     throw new RuntimeException('A non-loopback host could access the Question Audit Center.');
@@ -92,4 +130,4 @@ if ($missingCsrf['status'] !== 403) {
     throw new RuntimeException('A local audit run accepted a request without a valid CSRF token.');
 }
 
-echo "[PASS] The Question Audit Center, question details, and exports are loopback-only, and audit execution requires CSRF.\n";
+echo "[PASS] Loopback-only Audit Center/details/exports, CSRF-protected execution, distinct CSV review states, and an isolated noncanonical correction proposal that leaves the question unchanged.\n";
