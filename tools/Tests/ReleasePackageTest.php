@@ -270,6 +270,8 @@ PHP;
         'docs/POST_V1_BASELINE.md',
         'docs/RELEASE_NOTES_V1.0.1.md',
         'docs/PRODUCTION_HANDOFF_V1.0.1.md',
+        'docs/question-audit-center.md',
+        'docs/reports/batch-713-cohort-disposition.json',
     ];
     foreach ($required as $path) {
         $assert(isset($entriesOne[$packageRoot . $path]), "required package file missing: {$path}");
@@ -307,11 +309,19 @@ PHP;
     foreach (['.github/', 'tests/', 'docs/reports/', 'docs/batches/', 'storage/private/', 'storage/runtime/'] as $privatePrefix) {
         foreach (array_keys($entriesOne) as $name) {
             $relative = substr($name, strlen($packageRoot));
+            if ($relative === 'docs/reports/batch-713-cohort-disposition.json') continue;
             $assert(!str_starts_with($relative, $privatePrefix), "private or development material entered package: {$relative}");
         }
     }
 
     $manifest = json_decode((string) $packageArchive->getFromName($packageRoot . 'RELEASE_MANIFEST.json'), true, 512, JSON_THROW_ON_ERROR);
+    $proposalInventoryPath = 'docs/reports/batch-713-cohort-disposition.json';
+    $proposalInventory = json_decode((string) $packageArchive->getFromName($packageRoot . $proposalInventoryPath), true, 512, JSON_THROW_ON_ERROR);
+    $assert(($proposalInventory['schema'] ?? '') === 'boardprep.batch-713-b695-cohort-disposition.v1'
+        && is_array($proposalInventory['items'] ?? null), 'the private noncanonical proposal inventory is malformed');
+    $assert(($manifest['pending_academic_proposals'] ?? null) === count($proposalInventory['items'])
+        && ($manifest['pending_proposal_inventory']['path'] ?? '') === $proposalInventoryPath
+        && ($manifest['pending_proposal_inventory']['sha256'] ?? null) === ($entriesOne[$packageRoot . $proposalInventoryPath] ?? null), 'release manifest proposal count or source fingerprint does not match the packaged inventory');
     $deploymentProfile = json_decode((string) $packageArchive->getFromName($packageRoot . 'config/deployment-profile.json'), true, 512, JSON_THROW_ON_ERROR);
     foreach (array_merge(
         (array) ($deploymentProfile['canonical_content'] ?? []),

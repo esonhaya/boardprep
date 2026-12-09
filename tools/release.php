@@ -311,6 +311,10 @@ $packageFiles = [
     'docs/RELEASE_NOTES_v0.1.0.md', 'docs/RELEASE_NOTES_V1.0.1.md',
     'docs/RELEASE_RUNBOOK_V1.md', 'docs/POST_V1_BASELINE.md',
     'docs/PRODUCTION_CONFIGURATION_REFERENCE.md', 'docs/PRODUCTION_HANDOFF_V1.0.1.md',
+    'docs/question-audit-center.md',
+    // The Audit Center needs the noncanonical Batch 695 proposal inventory.
+    // This exact private input is allowlisted; other docs/reports files stay out.
+    'docs/reports/batch-713-cohort-disposition.json',
     'tools/doctor.php', 'tools/generate-study-pdfs.php',
     'tools/backup.php', 'tools/restore.php', 'tools/release.php', 'tools/db-migrate.php',
 ];
@@ -464,9 +468,13 @@ try {
     $questions = json_decode((string) file_get_contents($tree . '/storage/questions.json'), true, 512, JSON_THROW_ON_ERROR);
     $boards = json_decode((string) file_get_contents($tree . '/storage/boards.json'), true, 512, JSON_THROW_ON_ERROR);
     $lessons = json_decode((string) file_get_contents($tree . '/storage/study-lessons.json'), true, 512, JSON_THROW_ON_ERROR);
+    $proposalInventoryPath = $tree . '/docs/reports/batch-713-cohort-disposition.json';
+    $proposalInventory = json_decode((string) file_get_contents($proposalInventoryPath), true, 512, JSON_THROW_ON_ERROR);
     $pdfManifestPath = $tree . '/public/study-resources/manifest.json';
     $pdfManifest = json_decode((string) file_get_contents($pdfManifestPath), true, 512, JSON_THROW_ON_ERROR);
-    if (!is_array($questions) || !is_array($boards) || !is_array($lessons) || !is_array($pdfManifest['files'] ?? null)) {
+    if (!is_array($questions) || !is_array($boards) || !is_array($lessons)
+        || !is_array($proposalInventory) || ($proposalInventory['schema'] ?? '') !== 'boardprep.batch-713-b695-cohort-disposition.v1'
+        || !is_array($proposalInventory['items'] ?? null) || !is_array($pdfManifest['files'] ?? null)) {
         releaseFail('Canonical content or study PDF manifest is malformed.');
     }
 
@@ -541,6 +549,11 @@ try {
         'mysql_release_status' => 'NOT_CLAIMED',
         'canonical_questions' => count(is_array($questions) ? $questions : []),
         'canonical_questions_sha256' => hash_file('sha256', $tree . '/storage/questions.json'),
+        'pending_academic_proposals' => count($proposalInventory['items']),
+        'pending_proposal_inventory' => [
+            'path' => 'docs/reports/batch-713-cohort-disposition.json',
+            'sha256' => hash_file('sha256', $proposalInventoryPath),
+        ],
         'registered_boards' => count(is_array($boards) ? $boards : []),
         'supported_boards' => $supportedBoards,
         'study_lessons' => [
@@ -582,6 +595,8 @@ try {
         'inventory' => [
             'canonical_questions' => $manifest['canonical_questions'],
             'canonical_questions_sha256' => $manifest['canonical_questions_sha256'],
+            'pending_academic_proposals' => $manifest['pending_academic_proposals'],
+            'pending_proposal_inventory_sha256' => $manifest['pending_proposal_inventory']['sha256'],
             'supported_boards' => $manifest['supported_boards'],
             'study_lessons' => $manifest['study_lessons'],
             'study_pdfs' => ['count' => $manifest['study_pdfs']['count'], 'manifest_sha256' => $manifest['study_pdfs']['manifest_sha256']],
