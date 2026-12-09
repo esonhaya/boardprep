@@ -1,0 +1,269 @@
+<?php
+
+declare(strict_types=1);
+
+require_once __DIR__ . '/Support/StaticStorageFixture.php';
+
+$root = dirname(__DIR__, 2);
+$fixture = StaticStorageFixture::create($root, 'question-audit-center');
+$cleanupFixtureOnShutdown = true;
+register_shutdown_function(static function () use ($fixture, &$cleanupFixtureOnShutdown): void {
+    if (!$cleanupFixtureOnShutdown) return;
+    $real = realpath($fixture);
+    $tmp = realpath(sys_get_temp_dir());
+    if (!is_string($real) || !is_string($tmp) || !str_starts_with($real, $tmp . DIRECTORY_SEPARATOR)
+        || !str_starts_with(basename($real), 'boardprep-question-audit-center-')) return;
+    $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($real, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
+    foreach ($iterator as $entry) {
+        if ($entry->isDir() && !$entry->isLink()) @rmdir($entry->getPathname());
+        else @unlink($entry->getPathname());
+    }
+    @rmdir($real);
+});
+foreach ([
+    'APP_ENV' => 'testing', 'APP_DEBUG' => 'false', 'APP_TIMEZONE' => 'UTC',
+    'DB_DRIVER' => 'json', 'APP_STORAGE_PATH' => $fixture,
+    'APP_SESSION_PATH' => $fixture . '/sessions', 'BOARDPREP_ACCOUNTS_ENABLED' => 'true',
+] as $key => $value) { putenv($key . '=' . $value); $_ENV[$key] = $value; }
+@mkdir($fixture . '/sessions', 0700, true);
+require_once $root . '/app/Core/Autoloader.php';
+\App\Core\Autoloader::register();
+\App\Core\App::boot();
+$json = new \App\Storage\JsonStorage($fixture);
+\App\Core\App::container()->bind(\App\Contracts\StorageInterface::class, static fn() => $json);
+
+$assert = static function (bool $condition, string $message): void {
+    if (!$condition) throw new RuntimeException('Question Audit Center test failed: ' . $message);
+};
+$expectFailure = static function (callable $operation, string $messagePart, string $label) use ($assert): Throwable {
+    try { $operation(); }
+    catch (Throwable $exception) {
+        $assert(str_contains($exception->getMessage(), $messagePart), $label . ' failed for the wrong reason: ' . $exception->getMessage());
+        return $exception;
+    }
+    throw new RuntimeException('Question Audit Center test failed: ' . $label . ' was accepted.');
+};
+$makeQuestion = static function (int $id, string $stem, array $choices, string $answer, string $status = 'active', bool $complete = true): array {
+    $question = [
+        'id' => $id, 'board' => 'let', 'status' => $status, 'source' => 'manual',
+        'taxonomy' => [
+            'board_id' => 'let', 'subject_id' => 'english',
+            'domain_id' => 'english-reading-comprehension', 'topic_id' => 'english-inference',
+            'concept_id' => 'english-inference-evidence',
+        ],
+        'difficulty' => 'medium', 'question' => $stem, 'choices' => $choices,
+        'answer' => $answer, 'explanation' => $complete ? 'The cited evidence supports only the stated inference and does not establish an unobserved cause.' : '',
+        'source_ids' => [],
+    ];
+    if (!$complete) unset($question['difficulty']);
+    return $question;
+};
+$stem = 'Which conclusion is directly supported by the reported evidence?';
+$a = 'The evidence supports the limited conclusion stated in the report.';
+$b = 'The evidence proves a cause that the report did not examine.';
+$c = 'The evidence is unrelated to the reported outcome.';
+$d = 'No conclusion is possible from any observation.';
+$questions = [
+    $makeQuestion(999001, $stem, [$a, $b, $c, $d], $a),
+    $makeQuestion(999002, $stem, [$d, $c, $b, $a], $b),
+    $makeQuestion(999003, 'Calculate the result from the missing data.', [], 'not-a-choice', 'draft', false),
+];
+$json->replace('questions', $questions);
+$canonicalHash = hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+
+$audit = new \App\Services\Question\QuestionAuditService($json, $fixture);
+$start = $audit->startRun([], 'all');
+$assert($start['total'] === 279, 'Full inventory did not include the three canonical fixture questions plus the 276 pending B695 proposals.');
+$run = $start;
+for ($guard = 0; $guard < 20 && $run['status'] === 'RUNNING'; $guard++) $run = $audit->processBatch(250);
+$assert($run['status'] === 'COMPLETED' && $run['processed'] === 279 && $run['failed'] === 0, 'Full synthetic audit did not complete and reconcile.');
+$summary = $audit->summary();
+$assert($summary['audited_questions'] === 279 && $summary['coverage_percent'] === 100.0, 'Audit coverage did not reconcile with the complete inventory.');
+$assert($summary['question_states']['ACTIVE'] === 2 && $summary['question_states']['DRAFT'] === 1 && $summary['question_states']['PENDING_PROPOSAL'] === 276, 'Canonical and pending proposal states were not kept separate.');
+$assert($summary['pending_academic_proposals'] === 276 && $summary['pending_correction_proposals'] === 0, 'Historical academic proposals were conflated with correction proposals.');
+$assert($summary['boards'][0]['label'] !== '' && count($summary['boards']) === 10, 'The dashboard summary omitted one or more of the ten boards.');
+$assert(hash_equals($canonicalHash, hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR))), 'An audit run changed canonical question content.');
+$records = $json->all('question-audit-records');
+$findings = $json->all('question-audit-findings');
+$assert(count($records) === 279 && count(array_unique(array_column($records, 'id'))) === 279, 'Not every fixture question and proposal received one stable audit record.');
+$findingIds = array_column($findings, 'id');
+$assert(count($findingIds) === count(array_unique($findingIds)), 'Repeated findings accumulated duplicate IDs.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['code'] ?? '') === 'CONFLICTING_DUPLICATE_ANSWER')) >= 2, 'Reordered duplicate choices with different keyed answers were not surfaced as a review cue.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'INVALID_ANSWER_KEY')) === 1, 'An invalid answer key was not detected.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'MISSING_EXPLANATION')) === 1, 'A missing explanation was not detected.');
+$page = $audit->findingsPage(['category' => 'DUPLICATE_SIMILARITY', 'per_page' => 10, 'page' => 1, 'sort' => 'SEVERITY']);
+$assert($page['total'] > 0 && count($page['items']) <= 10, 'Duplicate findings filters or pagination did not work.');
+$export = $audit->findingsForExport([], ['CANONICAL:999001']);
+$assert($export !== [] && count(array_filter($export, static fn(array $row): bool => ($row['question_id'] ?? '') === '999001')) > 0, 'Selected question export did not resolve by question and source ID.');
+$detail = $audit->questionDetail('999001', 'CANONICAL');
+$assert(is_array($detail) && count($detail['related_questions']) > 0, 'Question inspection did not show related duplicate candidates.');
+
+$single = $audit->startRun(['question_id' => '999001', 'source' => 'CANONICAL'], 'question', ['999001']);
+$assert($single['total'] === 1, 'Single-question audit did not honor its question ID and source.');
+$single = $audit->processBatch(1);
+while ($single['status'] === 'RUNNING') $single = $audit->processBatch(1);
+$assert($single['status'] === 'COMPLETED', 'Single-question audit did not complete.');
+$idsAfterRerun = array_column($json->all('question-audit-findings'), 'id');
+$assert(count($idsAfterRerun) === count(array_unique($idsAfterRerun)), 'Rerunning a question duplicated findings.');
+$audit->reviewAction('CANONICAL:999002', 'SET_REVIEW_CATEGORY', 'local-developer', ['review_category' => 'ACADEMIC_SCOPE']);
+$categoryPage = $audit->findingsPage(['question_id' => '999002', 'review_category' => 'ACADEMIC_SCOPE']);
+$assert($categoryPage['total'] > 0 && ($json->find('question-audit-review-state', 'CANONICAL:999002')['review_category'] ?? '') === 'ACADEMIC_SCOPE', 'Review-category assignment or findings filter failed.');
+
+$recordId = 'qar-' . hash('sha256', 'CANONICAL:999001');
+$record = $json->find('question-audit-records', $recordId);
+$qualifiedFinding = null;
+foreach ($json->all('question-audit-findings') as $finding) if (($finding['question_key'] ?? '') === 'CANONICAL:999001' && ($finding['code'] ?? '') === 'QUALIFIED_CONTENT_REVIEW') { $qualifiedFinding = $finding; break; }
+$assert(is_array($record) && is_array($qualifiedFinding), 'Question-level academic review record was not created.');
+$audit->reviewAction('CANONICAL:999001', 'MARK_REVIEW', 'local-developer', []);
+$expectFailure(fn() => $audit->reviewAction('CANONICAL:999001', 'RESOLVE', 'unqualified-reviewer', ['finding_id' => $qualifiedFinding['id'], 'reason' => 'Synthetic test review without authorization.']), 'REVIEWER_NOT_AUTHORIZED', 'unqualified finding closure');
+$reviewerId = 'account-' . bin2hex(random_bytes(16));
+$reviewerGrant = [
+    'id' => 'audit-test-reviewer-grant', 'account_id' => $reviewerId, 'authorization_status' => 'ACTIVE',
+    'qualification_type' => 'SUBJECT_EXPERT', 'qualification_reference' => 'synthetic test qualification only',
+    'authorized_by' => 'test fixture', 'authorized_at' => gmdate(DATE_ATOM), 'expires_at' => '2099-12-31T23:59:59+00:00',
+    'scopes' => [['board_id' => 'let', 'subject_id' => 'english', 'capabilities' => ['REVIEW', 'SOURCE_REVIEW', 'TAXONOMY_RECONCILE']]],
+];
+$json->replace('academic-reviewer-authorizations', [$reviewerGrant]);
+$questionTwoFindings = array_values(array_filter($json->all('question-audit-findings'), static fn(array $finding): bool => ($finding['question_key'] ?? '') === 'CANONICAL:999002' && ($finding['status'] ?? '') === 'OPEN'));
+$reviewFinding = $questionTwoFindings[0] ?? null;
+$assert(is_array($reviewFinding), 'A synthetic open finding was unavailable for reviewer-action coverage.');
+$audit->reviewAction('CANONICAL:999002', 'ASSIGN', $reviewerId, ['assigned_reviewer' => $reviewerId]);
+$audit->reviewAction('CANONICAL:999002', 'NOTE', 'local-developer', ['reason' => 'Synthetic reviewer note for workflow coverage.']);
+$audit->reviewAction('CANONICAL:999002', 'REQUEST_SOURCE', 'local-developer', []);
+$audit->reviewAction('CANONICAL:999002', 'DISMISS', $reviewerId, ['finding_id' => $reviewFinding['id'], 'reason' => 'Synthetic false-positive dismissal with documented fixture rationale.']);
+$dismissed = $json->find('question-audit-findings', (string) $reviewFinding['id']);
+$assert(($dismissed['status'] ?? '') === 'DISMISSED', 'A reviewer justification did not dismiss the selected finding.');
+$audit->reviewAction('CANONICAL:999002', 'REOPEN', $reviewerId, ['finding_id' => $reviewFinding['id'], 'reason' => 'Synthetic reviewer found the dismissed cue needs another look.']);
+$reopenedFinding = $json->find('question-audit-findings', (string) $reviewFinding['id']);
+$assert(($reopenedFinding['status'] ?? '') === 'REOPENED', 'A dismissed finding could not be reopened with a recorded reason.');
+$audit->reviewAction('CANONICAL:999002', 'RESOLVE', $reviewerId, ['finding_id' => $reviewFinding['id'], 'reason' => 'Synthetic fixture review has enough evidence to close this review cue.']);
+$resolvedFinding = $json->find('question-audit-findings', (string) $reviewFinding['id']);
+$reviewState = $json->find('question-audit-review-state', 'CANONICAL:999002');
+$assert(($resolvedFinding['status'] ?? '') === 'RESOLVED'
+    && ($reviewState['assigned_reviewer'] ?? '') === $reviewerId
+    && ($reviewState['source_status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED'
+    && count($reviewState['notes'] ?? []) === 1, 'Reviewer assignment, note, source request, or resolution history was not retained.');
+$audit->reviewAction('CANONICAL:999001', 'VERIFY_ACADEMICALLY', $reviewerId, [
+    'reason' => 'Synthetic fixture verification records a bounded evidence-based academic decision for this test question.',
+    'source_basis' => 'Synthetic test source, section 2, paragraph 3; no real academic conclusion is asserted.',
+]);
+$record = $json->find('question-audit-records', $recordId);
+$assert(($record['academic_verification_status'] ?? '') === 'HUMAN_VERIFIED' && ($record['human_verification']['reviewer_id'] ?? '') === $reviewerId, 'Qualified human verification was not recorded with identity and evidence.');
+$verifiedRun = $audit->startRun(['question_id' => '999001', 'source' => 'CANONICAL'], 'question', ['999001']);
+$verifiedRun = $audit->processBatch(1);
+while ($verifiedRun['status'] === 'RUNNING') $verifiedRun = $audit->processBatch(1);
+$record = $json->find('question-audit-records', $recordId);
+$assert(($record['academic_verification_status'] ?? '') === 'HUMAN_VERIFIED', 'An unchanged-content rerun erased verified human history.');
+
+$changed = $json->find('questions', '999001');
+$changed['question'] .= ' Choose the narrowest conclusion.';
+$json->update('questions', '999001', $changed);
+$incremental = $audit = new \App\Services\Question\QuestionAuditService($json, $fixture);
+$incremental = $audit->startRun([], 'changed');
+$assert($incremental['total'] === 1, 'Changed-only audit did not isolate the changed question.');
+while ($incremental['status'] === 'RUNNING') $incremental = $audit->processBatch(1);
+$record = $json->find('question-audit-records', $recordId);
+$assert(($record['academic_verification_status'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED' && empty($record['human_verified']), 'A content change retained a verification bound to the previous fingerprint.');
+$reopened = array_values(array_filter($json->all('question-audit-findings'), static fn(array $finding): bool => ($finding['question_key'] ?? '') === 'CANONICAL:999001' && ($finding['code'] ?? '') === 'QUALIFIED_CONTENT_REVIEW'));
+$assert(($reopened[0]['status'] ?? '') === 'REOPENED', 'A previously resolved finding did not reopen when its content fingerprint changed.');
+
+$scoped = $audit->startRun(['board' => 'architecture'], 'board');
+$scopedItems = array_values(array_filter($json->all('question-audit-run-items'), static fn(array $item): bool => ($item['run_id'] ?? '') === ($scoped['run_id'] ?? '')));
+$assert($scoped['total'] > 0 && count(array_filter($scopedItems, static fn(array $item): bool => ($item['board_id'] ?? '') !== 'architecture')) === 0, 'Board-specific scope included another board.');
+$firstChunk = $audit->processBatch(2);
+$resumedAudit = new \App\Services\Question\QuestionAuditService($json, $fixture);
+while ($firstChunk['status'] === 'RUNNING') $firstChunk = $resumedAudit->processBatch(250);
+$assert($firstChunk['status'] === 'COMPLETED', 'An interrupted run could not resume from its saved checkpoint.');
+
+$correctionService = new \App\Services\Question\QuestionAuditService($json, $fixture);
+$original = $json->find('questions', '999001');
+$correction = $correctionService->createCorrectionProposal('999001', $reviewerId, [
+    'stem' => 'TEST ONLY: Which evidence supports the limited conclusion?', 'choices' => [$a, $b, $c, $d],
+    'answer' => $a, 'explanation' => 'TEST ONLY: The reported evidence supports this limited inference.',
+    'subject_id' => 'english', 'topic_id' => 'english-inference', 'source_ids' => ['purdue-owl-writing'],
+    'reason' => 'Synthetic proposal exercises the existing academic review gates without changing real content.',
+]);
+$assert(($json->find('questions', '999001')['question'] ?? '') === ($original['question'] ?? ''), 'Creating a correction proposal changed the canonical question.');
+$assert(array_filter(\App\Services\Question\AcademicReviewProposalService::all(), static fn(array $proposal): bool => ($proposal['id'] ?? '') === ($correction['id'] ?? '')) !== [], 'The existing Academic Review Workbench cannot find the correction proposal.');
+$workflow = new \App\Services\Question\AcademicReviewWorkflowService($json, \App\Services\Question\AcademicReviewProposalService::all(), new \App\Services\Question\AcademicReviewerAuthorizationService($json), $fixture);
+$correctionVersion = $workflow->version((string) $correction['id']);
+$workflow->assign((string) $correction['id'], $reviewerId, $correctionVersion);
+$workflow->startReview((string) $correction['id'], $reviewerId, $correctionVersion);
+$preflight = $workflow->importPreflight((string) $correction['id'], 'account-unprivileged');
+$assert(($preflight['eligible'] ?? true) === false
+    && in_array('IMPORT_AUTHORIZATION_REQUIRED', (array) ($preflight['blocked'] ?? []), true)
+    && in_array('SOURCE_REVIEW_REQUIRED:purdue-owl-writing', (array) ($preflight['blocked'] ?? []), true), 'Correction import bypassed independent source or importer authorization gates.');
+$reviewedSource = [
+    'proposal_version' => $correctionVersion, 'status' => 'ITEM_LEVEL_CLAIM_SUPPORTED',
+    'source_identity_verified' => true, 'source_content_examined' => true, 'source_currentness_confirmed' => true,
+    'url_reachability' => 'NOT_CHECKED', 'source_locator' => 'TEST FIXTURE ONLY: synthetic correction-review locator',
+    'source_scope' => 'english-inference-evidence',
+    'rationale' => 'Synthetic fixture-only source review exercises the correction approval gate.',
+    'limitations' => 'TEST FIXTURE ONLY; this is not source verification for a real question.',
+];
+$workflow->reviewSource((string) $correction['id'], 'purdue-owl-writing', $reviewerId, $reviewedSource);
+$workflow->reconcileTaxonomy((string) $correction['id'], $reviewerId, $correctionVersion, [
+    'board_id' => 'let', 'subject_id' => 'english', 'domain_id' => 'english-reading-comprehension',
+    'topic_id' => 'english-inference', 'concept_id' => 'english-inference-evidence',
+], 'Synthetic fixture mapping uses an existing LET English taxonomy entry.');
+$approvalConfirmations = array_fill_keys([
+    'conflict_of_interest_acknowledged', 'question_accuracy', 'correct_answer', 'explanation_correctness',
+    'exam_relevance', 'subject_classification', 'adequate_source_support', 'source_currentness',
+    'regulatory_scope_currentness',
+], true);
+$workflow->decide((string) $correction['id'], $reviewerId, [
+    'proposal_version' => $correctionVersion, 'decision' => 'APPROVE',
+    'rationale' => 'Synthetic fixture-only academic decision exercises the correction approval gate.',
+    'confirmations' => $approvalConfirmations,
+]);
+$postApprovalBlocked = $workflow->importPreflight((string) $correction['id'], $reviewerId);
+$assert(($postApprovalBlocked['eligible'] ?? true) === false
+    && in_array('IMPORT_AUTHORIZATION_REQUIRED', (array) ($postApprovalBlocked['blocked'] ?? []), true)
+    && ($json->find('questions', '999001')['question'] ?? '') === ($original['question'] ?? ''), 'An academic approval applied a correction or bypassed the independent importer gate.');
+$importerId = 'account-' . bin2hex(random_bytes(16));
+$grants = $json->all('academic-reviewer-authorizations');
+$grants[] = [
+    'id' => 'audit-test-importer-grant', 'account_id' => $importerId, 'authorization_status' => 'ACTIVE',
+    'qualification_type' => 'IMPORTER', 'qualification_reference' => 'synthetic importer test fixture',
+    'authorized_by' => 'test fixture', 'authorized_at' => gmdate(DATE_ATOM), 'expires_at' => '2099-12-31T23:59:59+00:00',
+    'scopes' => [['board_id' => 'let', 'subject_id' => 'english', 'capabilities' => ['IMPORT']]],
+];
+$json->replace('academic-reviewer-authorizations', $grants);
+$eligibleCorrection = $workflow->importPreflight((string) $correction['id'], $importerId);
+$assert(($eligibleCorrection['eligible'] ?? false) === true, 'A fully reviewed synthetic correction did not pass its separate importer preflight: ' . implode(',', (array) ($eligibleCorrection['blocked'] ?? [])));
+$journalId = 'academic-import-' . hash('sha256', (string) $correction['id']);
+$faultingCorrectionWorkflow = new \App\Services\Question\AcademicReviewWorkflowService(
+    $json, \App\Services\Question\AcademicReviewProposalService::all(), new \App\Services\Question\AcademicReviewerAuthorizationService($json), $fixture,
+    static function (string $stage): void { if ($stage === 'after_study_link') throw new RuntimeException('INJECTED_CORRECTION_ROLLBACK'); }
+);
+$expectFailure(fn() => $faultingCorrectionWorkflow->import((string) $correction['id'], $importerId, $correctionVersion, $eligibleCorrection['preview_token'], true), 'INJECTED_CORRECTION_ROLLBACK', 'synthetic correction import rollback');
+$rolledBackJournal = $json->find('academic-import-journal', $journalId);
+$assert(($rolledBackJournal['state'] ?? '') === 'ROLLED_BACK'
+    && ($rolledBackJournal['original_question_snapshot']['question'] ?? '') === ($original['question'] ?? '')
+    && ($json->find('questions', '999001')['question'] ?? '') === ($original['question'] ?? ''), 'An interrupted synthetic correction did not preserve its rollback snapshot and original canonical content.');
+$eligibleCorrection = $workflow->importPreflight((string) $correction['id'], $importerId);
+$appliedCorrection = $workflow->import((string) $correction['id'], $importerId, $correctionVersion, $eligibleCorrection['preview_token'], true);
+$correctedQuestion = $json->find('questions', '999001');
+$appliedHistory = array_values(array_filter((array) ($correctedQuestion['academic_corrections'] ?? []), static fn(array $entry): bool => ($entry['proposal_id'] ?? '') === ($correction['id'] ?? '')));
+$assert(($appliedCorrection['status'] ?? '') === 'IMPORTED'
+    && ($correctedQuestion['question'] ?? '') === 'TEST ONLY: Which evidence supports the limited conclusion?'
+    && ($appliedHistory[0]['prior_question_snapshot']['question'] ?? '') === ($original['question'] ?? '')
+    && ($appliedHistory[0]['applied_by'] ?? '') === $importerId, 'A separately authorized synthetic correction did not retain its before-and-after approval history.');
+
+$sqlitePath = $fixture . '/runtime/question-audit.sqlite';
+@mkdir(dirname($sqlitePath), 0700, true);
+$pdo = new PDO('sqlite:' . $sqlitePath, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+(new \App\Database\MigrationRunner($root . '/database/migrations'))->migrate($pdo);
+$sqlite = new \App\Storage\SqliteStorage($pdo);
+$router = new \App\Storage\StorageRouter($json, [
+    'question-audit-runs' => $sqlite, 'question-audit-run-items' => $sqlite,
+    'question-audit-records' => $sqlite, 'question-audit-findings' => $sqlite,
+    'question-audit-review-state' => $sqlite,
+]);
+$sqliteAudit = new \App\Services\Question\QuestionAuditService($router, $fixture);
+$sqliteRun = $sqliteAudit->startRun(['question_id' => '999002', 'source' => 'CANONICAL'], 'question', ['999002']);
+while ($sqliteRun['status'] === 'RUNNING') $sqliteRun = $sqliteAudit->processBatch(1);
+$assert(count($sqlite->all('question-audit-records')) === 1 && $json->all('question-audit-records') !== [], 'SQLite persistence did not write audit records independently from the JSON runtime.');
+$assert($sqliteRun['status'] === 'COMPLETED', 'SQLite-backed question audit did not complete.');
+
+echo "[PASS] full synthetic inventory, state coverage, duplicate and structural findings, no-repeat persistence, changed-only audit, resume, question detail, pagination/export, scoped human verification, correction proposal integration, and JSON/SQLite persistence.\n";

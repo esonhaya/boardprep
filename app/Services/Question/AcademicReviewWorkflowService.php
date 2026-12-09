@@ -554,14 +554,29 @@ final class AcademicReviewWorkflowService
         $this->addGateRequirement($blocked, array_diff($proposalSourceIds, $evidenceSourceIds) === [] && array_diff($evidenceSourceIds, $proposalSourceIds) === [], 'SOURCE_EVIDENCE_CITATION_MISMATCH');
         $this->addGateRequirement($blocked, $this->authorization->allows($accountId, (string) $proposal['board_id'], (string) $proposal['subject_id'], 'IMPORT'), 'IMPORT_AUTHORIZATION_REQUIRED');
         $current = $this->currentProposal((string) $proposal['id']);
-        $question = $this->canonicalQuestion($current, $record, 'active');
+        $isCorrection = ($proposal['proposal_kind'] ?? '') === 'CORRECTION';
+        $question = $isCorrection
+            ? $this->correctionCanonicalQuestion($current, $record)
+            : $this->canonicalQuestion($current, $record, 'active');
         $id = (string) ($question['id'] ?? '');
         $existing = $this->storage->find('questions', $id);
         $alreadyImported = is_array($existing['academic_import'] ?? null)
             && ($existing['academic_import']['proposal_id'] ?? '') === (string) $proposal['id'];
         $this->addGateRequirement($blocked, !$alreadyImported, 'ALREADY_IMPORTED');
         $this->addGateRequirement($blocked, !is_array($record['imported'] ?? null), 'WORKFLOW_ALREADY_IMPORTED');
-        $this->addGateRequirement($blocked, $existing === null, 'CANONICAL_ID_COLLISION');
+        if ($isCorrection) {
+            $expectedFingerprint = (string) ($proposal['original_question_fingerprint'] ?? '');
+            $actualFingerprint = is_array($existing) ? $this->questionContentFingerprint($existing) : '';
+            $this->addGateRequirement($blocked, is_array($existing), 'CORRECTION_TARGET_MISSING');
+            $this->addGateRequirement($blocked, $expectedFingerprint !== '' && $actualFingerprint !== '' && hash_equals($expectedFingerprint, $actualFingerprint), 'CORRECTION_TARGET_CHANGED');
+            $applied = false;
+            foreach ((array) ($existing['academic_corrections'] ?? []) as $correction) {
+                if (is_array($correction) && ($correction['proposal_id'] ?? '') === (string) $proposal['id']) $applied = true;
+            }
+            $this->addGateRequirement($blocked, !$applied, 'CORRECTION_ALREADY_APPLIED');
+        } else {
+            $this->addGateRequirement($blocked, $existing === null, 'CANONICAL_ID_COLLISION');
+        }
         $this->addGateRequirement($blocked, $approval !== null && $this->approvalChecksComplete($approval, (string) $proposal['board_id']), 'APPROVAL_CHECKLIST_INCOMPLETE');
         if ($blocked !== []) {
             return [
@@ -573,13 +588,13 @@ final class AcademicReviewWorkflowService
                 'canonical_exists' => $existing !== null,
             ];
         }
-        $historyCollision = $this->storage->find('question-statistics', $id) !== null;
-        if (!$historyCollision) {
+        $historyCollision = !$isCorrection && $this->storage->find('question-statistics', $id) !== null;
+        if (!$isCorrection && !$historyCollision) {
             foreach ($this->storage->all('attempts') as $attempt) {
                 if ($this->attemptContainsQuestion($attempt, $id)) { $historyCollision = true; break; }
             }
         }
-        $this->addGateRequirement($blocked, !$historyCollision, 'LEARNER_HISTORY_ID_COLLISION');
+        if (!$isCorrection) $this->addGateRequirement($blocked, !$historyCollision, 'LEARNER_HISTORY_ID_COLLISION');
         if ($blocked !== []) {
             return [
                 'eligible' => false,
@@ -590,7 +605,7 @@ final class AcademicReviewWorkflowService
                 'canonical_exists' => $existing !== null,
             ];
         }
-        $this->addGateRequirement($blocked, $this->noExactDuplicate($question), 'EXACT_DUPLICATE_QUESTION');
+        $this->addGateRequirement($blocked, $this->noExactDuplicate($question, $isCorrection ? $id : null), 'EXACT_DUPLICATE_QUESTION');
         $validation = \App\Services\Question\QuestionService::validate($question);
         $readiness = \App\Services\RepositoryHealth\Readiness\SourceReadinessService::validateQuestionForCreate($question);
         $validationErrors = array_merge((array) ($validation['errors'] ?? []), (array) ($readiness['errors'] ?? []));
@@ -634,28 +649,36 @@ final class AcademicReviewWorkflowService
             $questionId = (string) $preflight['question_id'];
             $proposalKey = (string) $proposal['id'];
             $journalId = 'academic-import-' . hash('sha256', $proposalKey);
+            $isCorrection = ($proposal['proposal_kind'] ?? '') === 'CORRECTION';
             $link = $preflight['study_link'];
             $journal = [
                 'id' => $journalId,
                 'proposal_id' => $proposalKey,
                 'question_id' => $questionId,
                 'proposal_version' => $preflight['proposal_version'],
+                'proposal_kind' => $isCorrection ? 'CORRECTION' : 'NEW_QUESTION',
                 'state' => 'PREPARING',
                 'study_link_id' => is_array($link) ? (string) $link['id'] : null,
                 'study_link' => is_array($link) ? $link : null,
                 'created_at' => gmdate(DATE_ATOM),
                 'created_by' => $accountId,
             ];
+            if ($isCorrection) {
+                $journal['original_question_snapshot'] = $this->storage->find('questions', $questionId);
+                $journal['original_question_fingerprint'] = (string) ($proposal['original_question_fingerprint'] ?? '');
+            }
             $this->upsert(self::JOURNAL_COLLECTION, $journal);
-            $draft = $preflight['question'];
-            $draft['status'] = 'draft';
-            $draft['academic_import'] = [
-                'state' => 'STAGED', 'operation_id' => $journalId,
-                'proposal_id' => $proposalKey, 'proposal_version' => $preflight['proposal_version'],
-            ];
             try {
-                $this->storage->create('questions', $draft);
-                $this->inject('after_draft_question');
+                if (!$isCorrection) {
+                    $draft = $preflight['question'];
+                    $draft['status'] = 'draft';
+                    $draft['academic_import'] = [
+                        'state' => 'STAGED', 'operation_id' => $journalId,
+                        'proposal_id' => $proposalKey, 'proposal_version' => $preflight['proposal_version'],
+                    ];
+                    $this->storage->create('questions', $draft);
+                    $this->inject('after_draft_question');
+                }
                 if (is_array($link)) {
                     $link['status'] = 'STAGED';
                     $link['import_operation_id'] = $journalId;
@@ -663,14 +686,38 @@ final class AcademicReviewWorkflowService
                 }
                 $this->inject('after_study_link');
                 $audit = $this->importAudit($preflight, $proposal, $record, $accountId, $journalId);
-                // Keep the canonical question in draft until its optional exact
-                // study link has been activated. The question becoming active
-                // is the final learner-visibility boundary: interruption before
-                // that point is recoverable as rollback without practice access.
-                if (is_array($link)) $this->activateJournalStudyLink($journal);
-                $this->inject('after_study_link_activation_before_canonical');
-                $committed = $this->storage->update('questions', $questionId, ['status' => 'active', 'academic_import' => $audit]);
-                if (!is_array($committed) || ($committed['status'] ?? '') !== 'active') throw new RuntimeException('CANONICAL_ACTIVATION_FAILED');
+                if ($isCorrection) {
+                    $currentQuestion = $this->storage->find('questions', $questionId);
+                    if (!is_array($currentQuestion)
+                        || !hash_equals((string) ($proposal['original_question_fingerprint'] ?? ''), $this->questionContentFingerprint($currentQuestion))) {
+                        throw new RuntimeException('CORRECTION_TARGET_CHANGED_DURING_IMPORT');
+                    }
+                    $corrected = $preflight['question'];
+                    $corrected['status'] = (string) ($currentQuestion['status'] ?? 'active');
+                    $corrected['updatedAt'] = gmdate(DATE_ATOM);
+                    $corrections = array_values(array_filter((array) ($currentQuestion['academic_corrections'] ?? []), 'is_array'));
+                    $corrections[] = [
+                        'state' => 'APPLIED', 'operation_id' => $journalId,
+                        'proposal_id' => $proposalKey, 'proposal_version' => (string) $preflight['proposal_version'],
+                        'audit' => $audit, 'prior_fingerprint' => (string) ($proposal['original_question_fingerprint'] ?? ''),
+                        'corrected_fingerprint' => $this->questionContentFingerprint($corrected),
+                        'prior_question_snapshot' => $journal['original_question_snapshot'],
+                        'applied_at' => gmdate(DATE_ATOM), 'applied_by' => $accountId,
+                    ];
+                    $corrected['academic_corrections'] = $corrections;
+                    $committed = $this->storage->update('questions', $questionId, $corrected);
+                    if (!is_array($committed) || ($committed['status'] ?? '') !== ($currentQuestion['status'] ?? 'active')) throw new RuntimeException('CORRECTION_APPLICATION_FAILED');
+                    $this->inject('after_correction_application');
+                    if (is_array($link)) $this->activateJournalStudyLink($journal);
+                    $this->inject('after_study_link_activation_before_canonical');
+                } else {
+                    // Keep new content in draft until its optional exact study
+                    // link is ready; activation remains the learner boundary.
+                    if (is_array($link)) $this->activateJournalStudyLink($journal);
+                    $this->inject('after_study_link_activation_before_canonical');
+                    $committed = $this->storage->update('questions', $questionId, ['status' => 'active', 'academic_import' => $audit]);
+                    if (!is_array($committed) || ($committed['status'] ?? '') !== 'active') throw new RuntimeException('CANONICAL_ACTIVATION_FAILED');
+                }
                 $this->inject('after_activation');
                 $journal['state'] = 'COMMITTED';
                 $journal['canonical_audit_id'] = (string) $audit['audit_id'];
@@ -681,6 +728,21 @@ final class AcademicReviewWorkflowService
                 return ['status' => 'IMPORTED', 'question' => $committed, 'audit' => $audit];
             } catch (Throwable $exception) {
                 $active = $this->storage->find('questions', $questionId);
+                if ($isCorrection) {
+                    $applied = $this->correctionImportRecord($active, $journalId);
+                    if (is_array($applied)) {
+                        if (is_array($link)) $this->activateJournalStudyLink($journal);
+                        $journal['state'] = 'COMMITTED';
+                        $journal['canonical_audit_id'] = (string) ($applied['audit']['audit_id'] ?? '');
+                        $journal['committed_at'] = gmdate(DATE_ATOM);
+                        $this->upsert(self::JOURNAL_COLLECTION, $journal);
+                        $record['imported'] = ['question_id' => $questionId, 'proposal_version' => $preflight['proposal_version'], 'audit_id' => $journal['canonical_audit_id'], 'imported_at' => $applied['applied_at'] ?? gmdate(DATE_ATOM)];
+                        $this->upsert(self::WORKFLOW_COLLECTION, $record);
+                        return ['status' => 'IMPORTED', 'question' => $active, 'audit' => $applied['audit'] ?? []];
+                    }
+                    $this->rollbackJournalUnlocked($journal);
+                    throw $exception;
+                }
                 $activeAudit = is_array($active['academic_import'] ?? null) ? $active['academic_import'] : [];
                 if (($active['status'] ?? '') === 'active' && ($activeAudit['operation_id'] ?? '') === $journalId && ($activeAudit['state'] ?? '') === 'IMPORTED') {
                     $this->activateJournalStudyLink($journal);
@@ -709,6 +771,29 @@ final class AcademicReviewWorkflowService
         foreach ($this->storage->all(self::JOURNAL_COLLECTION) as $journal) {
             if (!is_array($journal) || ($journal['state'] ?? '') !== 'PREPARING') continue;
             $question = $this->storage->find('questions', (string) ($journal['question_id'] ?? ''));
+            if (($journal['proposal_kind'] ?? '') === 'CORRECTION') {
+                $correction = $this->correctionImportRecord($question, (string) ($journal['id'] ?? ''));
+                if (is_array($correction)) {
+                    $this->activateJournalStudyLink($journal);
+                    $journal['state'] = 'COMMITTED';
+                    $journal['recovered_at'] = gmdate(DATE_ATOM);
+                    $journal['canonical_audit_id'] = (string) ($correction['audit']['audit_id'] ?? '');
+                    $this->upsert(self::JOURNAL_COLLECTION, $journal);
+                    $record = $this->record((string) ($journal['proposal_id'] ?? ''));
+                    $record['imported'] = [
+                        'question_id' => (string) ($journal['question_id'] ?? ''),
+                        'proposal_version' => (string) ($journal['proposal_version'] ?? ''),
+                        'audit_id' => $journal['canonical_audit_id'],
+                        'imported_at' => (string) ($correction['applied_at'] ?? gmdate(DATE_ATOM)),
+                    ];
+                    $this->upsert(self::WORKFLOW_COLLECTION, $record);
+                    $recovered[] = (string) $journal['id'] . ':COMMITTED';
+                } else {
+                    $this->rollbackJournalUnlocked($journal);
+                    $recovered[] = (string) $journal['id'] . ':ROLLED_BACK';
+                }
+                continue;
+            }
             $audit = is_array($question['academic_import'] ?? null) ? $question['academic_import'] : [];
             if (($question['status'] ?? '') === 'active' && ($audit['operation_id'] ?? '') === ($journal['id'] ?? '') && ($audit['state'] ?? '') === 'IMPORTED') {
                 $this->activateJournalStudyLink($journal);
@@ -751,6 +836,14 @@ final class AcademicReviewWorkflowService
     {
         $id = (string) ($journal['question_id'] ?? '');
         $question = $id !== '' ? $this->storage->find('questions', $id) : null;
+        if (($journal['proposal_kind'] ?? '') === 'CORRECTION' && is_array($this->correctionImportRecord($question, (string) ($journal['id'] ?? '')))) {
+            $correction = $this->correctionImportRecord($question, (string) ($journal['id'] ?? ''));
+            $journal['state'] = 'COMMITTED';
+            $journal['canonical_audit_id'] = (string) ($correction['audit']['audit_id'] ?? '');
+            $journal['recovered_at'] = gmdate(DATE_ATOM);
+            $this->upsert(self::JOURNAL_COLLECTION, $journal);
+            return;
+        }
         if (is_array($question)
             && ($question['status'] ?? '') === 'draft'
             && is_array($question['academic_import'] ?? null)
@@ -850,6 +943,65 @@ final class AcademicReviewWorkflowService
             $question['reuse'] = $reuse;
         }
         return $question;
+    }
+
+    /** Build a version-bound corrected question while preserving its existing metadata and state. */
+    private function correctionCanonicalQuestion(array $proposal, array $record): array
+    {
+        $id = (string) ($proposal['question_id'] ?? '');
+        $existing = $id !== '' ? $this->storage->find('questions', $id) : null;
+        if (!is_array($existing)) return $this->canonicalQuestion($proposal, $record, 'active');
+        $content = is_array($proposal['proposed_question'] ?? null) ? $proposal['proposed_question'] : [];
+        $question = $existing;
+        $question['id'] = $existing['id'] ?? $proposal['question_id'];
+        $question['question'] = trim((string) ($content['stem'] ?? ''));
+        $question['choices'] = array_values(array_map(static fn(mixed $choice): string => trim((string) $choice), (array) ($content['choices'] ?? [])));
+        $question['answer'] = trim((string) ($content['proposed_answer'] ?? ''));
+        $question['explanation'] = trim((string) ($content['explanation'] ?? ''));
+        if (trim((string) ($content['difficulty'] ?? '')) !== '') $question['difficulty'] = strtolower(trim((string) $content['difficulty']));
+        $taxonomy = is_array($record['taxonomy_mapping'] ?? null) ? $record['taxonomy_mapping'] : [];
+        if ($taxonomy !== []) {
+            $oldTaxonomy = is_array($question['taxonomy'] ?? null) ? $question['taxonomy'] : [];
+            $question['taxonomy'] = array_replace($oldTaxonomy, [
+                'board_id' => (string) ($taxonomy['board_id'] ?? $oldTaxonomy['board_id'] ?? ''),
+                'subject_id' => (string) ($taxonomy['subject_id'] ?? $oldTaxonomy['subject_id'] ?? ''),
+                'domain_id' => (string) ($taxonomy['domain_id'] ?? $oldTaxonomy['domain_id'] ?? ''),
+                'topic_id' => (string) ($taxonomy['topic_id'] ?? $oldTaxonomy['topic_id'] ?? ''),
+                'concept_id' => (string) ($taxonomy['concept_id'] ?? $oldTaxonomy['concept_id'] ?? ''),
+            ]);
+            if (isset($taxonomy['required_depth'])) $question['taxonomy']['required_depth'] = $taxonomy['required_depth'];
+        }
+        $question['source_ids'] = array_values(array_unique(array_map('strval', (array) ($proposal['source_ids'] ?? []))));
+        $existingProvenance = array_values(array_filter((array) ($question['source_provenance'] ?? []), 'is_array'));
+        $proposalProvenance = array_values(array_filter((array) ($proposal['source_evidence'] ?? []), 'is_array'));
+        $question['source_provenance'] = array_values(array_merge($existingProvenance, $proposalProvenance));
+        $reviewScopes = array_values(array_unique(array_filter(array_map(static fn(mixed $review): string => is_array($review) ? trim((string) ($review['source_scope'] ?? '')) : '', (array) ($record['source_reviews'] ?? [])))));
+        if ($reviewScopes !== []) $question['source_scope'] = $reviewScopes;
+        $question['status'] = (string) ($existing['status'] ?? 'active');
+        return $question;
+    }
+
+    /** Content hash matches the audit-center hash; learner-use counters do not invalidate academic proposals. */
+    private function questionContentFingerprint(array $question): string
+    {
+        foreach (['timesUsed', 'timesCorrect', 'timesIncorrect', 'updatedAt'] as $ignored) unset($question[$ignored]);
+        $stable = function (mixed $value) use (&$stable): mixed {
+            if (!is_array($value)) return $value;
+            if (!array_is_list($value)) ksort($value, SORT_STRING);
+            foreach ($value as $key => $child) $value[$key] = $stable($child);
+            return $value;
+        };
+        return hash('sha256', json_encode($stable($question), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+    }
+
+    /** @return array<string,mixed>|null */
+    private function correctionImportRecord(mixed $question, string $operationId): ?array
+    {
+        if (!is_array($question) || $operationId === '') return null;
+        foreach ((array) ($question['academic_corrections'] ?? []) as $correction) {
+            if (is_array($correction) && ($correction['operation_id'] ?? '') === $operationId && ($correction['state'] ?? '') === 'APPLIED') return $correction;
+        }
+        return null;
     }
 
     /** @return array<string,mixed>|null */
@@ -976,6 +1128,10 @@ final class AcademicReviewWorkflowService
             'source_ids' => array_values((array) ($proposal['source_ids'] ?? [])),
             'source_evidence' => array_values((array) ($proposal['source_evidence'] ?? [])),
         ];
+        if (($proposal['proposal_kind'] ?? '') === 'CORRECTION') {
+            $payload['proposal_kind'] = 'CORRECTION';
+            $payload['correction_target_fingerprint'] = (string) ($proposal['original_question_fingerprint'] ?? '');
+        }
         return hash('sha256', json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
     }
 
@@ -1079,11 +1235,12 @@ final class AcademicReviewWorkflowService
         return hash('sha256', json_encode($mapping, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
     }
 
-    private function noExactDuplicate(array $candidate): bool
+    private function noExactDuplicate(array $candidate, ?string $exceptId = null): bool
     {
         $stem = self::normalizeStem((string) ($candidate['question'] ?? ''));
         foreach ($this->storage->all('questions') as $existing) {
             if (!is_array($existing)) continue;
+            if ($exceptId !== null && (string) ($existing['id'] ?? '') === $exceptId) continue;
             if (self::normalizeStem((string) ($existing['question'] ?? '')) === $stem) return false;
         }
         return $stem !== '';

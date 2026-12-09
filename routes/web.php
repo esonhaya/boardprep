@@ -31,6 +31,7 @@ use App\Controllers\QuestionExportController;
 use App\Controllers\QuestionImportController;
 use App\Controllers\QuestionInspectorController;
 use App\Controllers\QuestionQualityController;
+use App\Controllers\QuestionAuditController;
 use App\Controllers\QuizFlowController;
 use App\Controllers\QuestionIssueReportsController;
 use App\Controllers\SubjectController;
@@ -336,6 +337,16 @@ $router->get(
     "/question-quality",
     [QuestionQualityController::class, "index"]
 );
+
+$router->get('/question-audit', [QuestionAuditController::class, 'index']);
+$router->get('/question-audit/question', [QuestionAuditController::class, 'question']);
+$router->get('/question-audit/export', [QuestionAuditController::class, 'export']);
+$router->post('/question-audit/run', [QuestionAuditController::class, 'start']);
+$router->post('/question-audit/process', [QuestionAuditController::class, 'process']);
+$router->post('/question-audit/cancel', [QuestionAuditController::class, 'cancel']);
+$router->post('/question-audit/review', [QuestionAuditController::class, 'review']);
+$router->post('/question-audit/correction', [QuestionAuditController::class, 'correction']);
+$router->post('/question-audit/bulk', [QuestionAuditController::class, 'bulk']);
 
 $router->get(
     "/question-inspector",

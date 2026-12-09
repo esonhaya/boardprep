@@ -1,6 +1,6 @@
 <section class="page-header">
-    <div><h1>Repository Health Dashboard</h1><p>Question Quality · Review actionable quality signals across the question repository.</p></div>
-    <span class="health-score"><?= (int) $healthScore ?>%</span>
+    <div><h1>Repository Health Dashboard</h1><p>Repository-wide diagnostics and evidence-backed quality signals.</p></div>
+    <div><span class="health-score"><?= (int) $healthScore ?>%</span> <a class="button" href="/question-audit">Open Question Audit Center</a></div>
 </section>
 
 <div class="stats-grid">

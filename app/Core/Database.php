@@ -87,6 +87,11 @@ class Database
                 'question-statistics' => $this->sqliteStorage,
                 'learner-question-reports' => $this->sqliteStorage,
                 'learner-study-plans' => $this->sqliteStorage,
+                'question-audit-runs' => $this->sqliteStorage,
+                'question-audit-run-items' => $this->sqliteStorage,
+                'question-audit-records' => $this->sqliteStorage,
+                'question-audit-findings' => $this->sqliteStorage,
+                'question-audit-review-state' => $this->sqliteStorage,
             ]);
         } else {
             $this->storage = $this->jsonStorage($config['path'] ?? null);

@@ -143,10 +143,16 @@ try {
         throw new RuntimeException('invalid timed duration did not return to a usable form with its error and value');
     }
 
-    foreach (['/developer', '/developer/doctor', '/developer/question-origin?id=1', '/developer/question-reports', '/question-editor', '/question-quality?queue=needs-review'] as $protectedPath) {
+    foreach (['/developer', '/developer/doctor', '/developer/question-origin?id=1', '/developer/question-reports', '/question-editor', '/question-quality?queue=needs-review', '/question-audit', '/question-audit/question?id=1', '/question-audit/export?format=csv'] as $protectedPath) {
         $protected = $http->request('GET', $protectedPath, [], [], [], $cookies);
         if ($protected['status'] !== 404) {
             throw new RuntimeException('production exposed a developer/admin route: ' . $protectedPath);
+        }
+    }
+    foreach (['/question-audit/run', '/question-audit/process', '/question-audit/cancel', '/question-audit/review', '/question-audit/correction', '/question-audit/bulk', '/question-audit/export'] as $protectedPath) {
+        $protected = $http->request('POST', $protectedPath, [], ['csrf_token' => 'invalid'], [], $cookies);
+        if ($protected['status'] !== 404) {
+            throw new RuntimeException('production exposed a Question Audit Center mutation: ' . $protectedPath);
         }
     }
     $doctorApi = new HttpSimulator($root . '/public/api/doctor.php');

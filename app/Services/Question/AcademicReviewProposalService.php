@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Services\Question;
 
+use App\Core\App;
 use RuntimeException;
 
 /**
@@ -46,7 +47,9 @@ final class AcademicReviewProposalService
     /** @return list<array<string, mixed>> */
     public static function all(): array
     {
-        return array_values(array_filter(self::inventory()['items'], 'is_array'));
+        $recovered = array_values(array_filter(self::inventory()['items'], 'is_array'));
+        $corrections = array_values(array_filter(App::storage()->all('academic-correction-proposals'), static fn(mixed $row): bool => is_array($row) && ($row['proposal_kind'] ?? '') === 'CORRECTION'));
+        return array_merge($recovered, $corrections);
     }
 
     /** @return array<string, mixed>|null */

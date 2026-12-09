@@ -1,0 +1,131 @@
+<?php
+$escape = static fn(mixed $value): string => htmlspecialchars((string) (is_scalar($value) ? $value : ''), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+$summary = is_array($summary ?? null) ? $summary : [];
+$loadError = (string) ($loadError ?? $summary['inventory_error'] ?? '');
+$catalog = is_array($catalog ?? null) ? $catalog : ['boards' => [], 'subjects' => [], 'topics' => []];
+$page = is_array($page ?? null) ? $page : ['items' => [], 'total' => 0, 'page' => 1, 'pages' => 1, 'filters' => []];
+$filters = is_array($page['filters'] ?? null) ? $page['filters'] : [];
+$severityCounts = is_array($summary['severity_counts'] ?? null) ? $summary['severity_counts'] : [];
+$states = is_array($summary['question_states'] ?? null) ? $summary['question_states'] : [];
+$activeRun = is_array($summary['active_run'] ?? null) ? $summary['active_run'] : null;
+$queryForPage = static function (int $number) use ($filters, $page): string {
+    $query = $filters + ['sort' => $page['sort'] ?? 'PRIORITY', 'per_page' => $page['per_page'] ?? 25];
+    $query['page'] = $number;
+    return '/question-audit?' . http_build_query(array_filter($query, static fn(mixed $value): bool => is_scalar($value) && (string) $value !== '')) . '#findings';
+};
+$returnUrl = '/question-audit?' . http_build_query(array_filter($filters + ['page' => $page['page'] ?? 1, 'sort' => $page['sort'] ?? 'PRIORITY'], static fn(mixed $value): bool => is_scalar($value) && (string) $value !== ''));
+?>
+<link rel="stylesheet" href="/assets/css/question-audit.css">
+<section class="page-header audit-header">
+    <div><p class="eyebrow">Developer Dashboard · academic quality</p><h1>Question Audit Center</h1><p>Run bounded checks, inspect evidence, and route unresolved work through the existing academic review workflow.</p></div>
+    <div class="audit-header-actions"><span class="audit-version">Audit rules <?= $escape($summary['audit_version'] ?? \App\Services\Question\QuestionAuditService::RULE_VERSION) ?></span><a class="button button-outline" href="/question-audit/export?format=csv">Export all findings CSV</a><a class="button button-outline" href="/question-audit/export?format=json">Export JSON</a></div>
+</section>
+<section class="audit-callout" role="note"><strong>Automated screening is not academic approval.</strong> Confirmed technical defects, heuristic cues, source checks, and qualified human review stay separate. No factual answer is rewritten or approved by an audit run.</section>
+<?php if (!empty($loadError)): ?><div class="audit-error" role="alert">Audit data could not be loaded: <?= $escape($loadError) ?>. Check the private storage configuration and try again.</div><?php endif; ?>
+
+<section class="audit-metrics" aria-label="Question audit summary">
+    <?php foreach ([
+        'Question inventory' => ['total_questions', ''],
+        'Audited' => ['audited_questions', ''],
+        'Audit coverage' => ['coverage_percent', '%'],
+        'Confirmed defects' => ['questions_with_confirmed_defects', ''],
+        'Qualified review' => ['questions_requiring_human_review', ''],
+        'Source verification' => ['questions_requiring_source_verification', ''],
+        'No automated finding' => ['questions_without_automated_findings', ''],
+        'Pending academic proposals' => ['pending_academic_proposals', ''],
+        'Pending correction proposals' => ['pending_correction_proposals', ''],
+        'Resolved findings' => ['resolved_findings', ''],
+        'Reopened findings' => ['reopened_findings', ''],
+        'Stale audit results' => ['stale_questions', ''],
+    ] as $label => [$key, $suffix]): ?>
+        <article class="audit-metric"><span><?= $escape($label) ?></span><strong><?= number_format((float) ($summary[$key] ?? 0), $key === 'coverage_percent' ? 2 : 0) ?><?= $suffix ?></strong></article>
+    <?php endforeach; ?>
+</section>
+<section class="audit-meta card" aria-label="Audit status details">
+    <div><span>Last successful audit</span><strong><?= $escape($summary['last_successful_audit'] ?? '') ?: 'Not run yet' ?></strong></div>
+    <div><span>Audit version</span><strong><?= $escape($summary['audit_version'] ?? '') ?></strong></div>
+    <div><span>Audit storage</span><strong><?= number_format((int) ($summary['audit_storage_bytes'] ?? 0)) ?> bytes</strong></div>
+    <div><span>Question states</span><strong>Explicitly approved <?= (int) ($states['APPROVED'] ?? 0) ?> · Active canonical <?= (int) ($states['ACTIVE'] ?? 0) ?> · Drafts <?= (int) ($states['DRAFT'] ?? 0) ?> · Pending proposals <?= (int) ($states['PENDING_PROPOSAL'] ?? 0) ?> · Quarantined <?= (int) ($states['QUARANTINED'] ?? 0) ?> · Other <?= (int) ($states['OTHER'] ?? 0) ?></strong></div>
+    <p>Canonical items marked <code>active</code> remain counted as production content, not as human-verified academic approvals. Current explicit human-verification count: <?= (int) ($summary['human_verified_questions'] ?? 0) ?>.</p>
+</section>
+
+<section class="card audit-board-section" aria-labelledby="audit-board-heading">
+    <div class="audit-section-heading"><div><h2 id="audit-board-heading">All examination boards</h2><p>Open a board's filtered findings list directly.</p></div><span><?= count($summary['boards'] ?? []) ?> board codes</span></div>
+    <div class="audit-board-grid">
+        <?php foreach ((array) ($summary['boards'] ?? []) as $board): ?>
+            <?php $boardUrl = '/question-audit?' . http_build_query(['board' => (string) ($board['id'] ?? ''), 'status' => 'OPEN']) . '#findings'; ?>
+            <a class="audit-board-card" href="<?= $escape($boardUrl) ?>"><strong><?= $escape($board['label'] ?? $board['id'] ?? '') ?></strong><span><?= number_format((int) ($board['total'] ?? 0)) ?> questions · <?= number_format((int) ($board['audited'] ?? 0)) ?> audited</span><small><?= (int) ($board['findings'] ?? 0) ?> open findings · <?= (int) ($board['human_review'] ?? 0) ?> qualified review</small></a>
+        <?php endforeach; ?>
+    </div>
+</section>
+
+<section class="card audit-execution" aria-labelledby="audit-run-heading">
+    <div class="audit-section-heading"><div><h2 id="audit-run-heading">Run or resume an audit</h2><p>Each request processes at most <?= (int) \App\Services\Question\QuestionAuditService::BATCH_SIZE ?> questions and saves a checkpoint.</p></div><span>JSON and SQLite storage supported</span></div>
+    <form id="question-audit-run-form" method="post" action="/question-audit/run">
+        <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken ?? '') ?>">
+        <div class="audit-run-fields">
+            <label>Audit scope<select name="mode" id="audit-mode"><option value="all">All questions and pending proposals</option><option value="board">Selected board</option><option value="subject">Selected subject</option><option value="question">Single question</option><option value="changed">Changed or stale questions</option><option value="unresolved">Questions with unresolved findings</option></select></label>
+            <label>Board<select name="board"><option value="">Choose a board</option><?php foreach ((array) ($catalog['boards'] ?? []) as $id => $label): ?><option value="<?= $escape($id) ?>"><?= $escape($label) ?> (<?= $escape($id) ?>)</option><?php endforeach; ?></select></label>
+            <label>Subject<select name="subject"><option value="">Choose a subject</option><?php foreach ((array) ($catalog['subjects'] ?? []) as $subject): ?><option value="<?= $escape($subject) ?>"><?= $escape($subject) ?></option><?php endforeach; ?></select></label>
+            <label>Question ID<input type="text" name="question_id" inputmode="text" maxlength="100" placeholder="For a single-question run"></label>
+        </div>
+        <div class="audit-actions"><button class="button" type="submit" id="audit-start-button">Run selected audit</button>
+        <?php if ($activeRun !== null): ?><button class="button button-outline" type="button" id="audit-resume-button" data-run-id="<?= $escape($activeRun['run_id'] ?? '') ?>">Resume active run</button><button class="button button-outline" type="button" id="audit-cancel-button">Cancel after current checkpoint</button><span class="audit-active-run">An audit is in progress.</span><?php endif; ?></div>
+    </form>
+    <div id="audit-progress-panel" class="audit-progress-panel<?= $activeRun !== null ? ' is-active' : '' ?>" aria-live="polite" data-active="<?= $activeRun !== null ? '1' : '0' ?>">
+        <div class="audit-progress-top"><strong id="audit-progress-label"><?= $activeRun !== null ? 'Audit in progress' : 'No active run' ?></strong><span id="audit-progress-percent"><?= (int) ($activeRun['progress_percent'] ?? 0) ?>%</span></div>
+        <progress id="audit-progress" max="100" value="<?= (int) ($activeRun['progress_percent'] ?? 0) ?>"></progress>
+        <p id="audit-progress-detail"><?php if ($activeRun !== null): ?><?= number_format((int) ($activeRun['processed'] ?? 0)) ?> processed · <?= number_format((int) ($activeRun['remaining'] ?? 0)) ?> remaining · <?= $escape($activeRun['stage'] ?? '') ?><?php else: ?>Progress, processed/remaining count, stage, and last saved checkpoint appear here.<?php endif; ?></p>
+        <p id="audit-progress-error" role="alert"></p>
+    </div>
+</section>
+
+<section class="card audit-severity-section" aria-labelledby="audit-severity-heading">
+    <h2 id="audit-severity-heading">Finding severity</h2>
+    <div class="audit-severity-grid"><?php foreach (['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'] as $severity): ?><a href="/question-audit?severity=<?= rawurlencode($severity) ?>#findings"><span class="severity-pill severity-<?= strtolower($severity) ?>"><?= $escape($severity) ?></span><strong><?= number_format((int) ($severityCounts[$severity] ?? 0)) ?></strong></a><?php endforeach; ?></div>
+</section>
+
+<section id="findings" class="card audit-findings-section" aria-labelledby="audit-findings-heading">
+    <div class="audit-section-heading"><div><h2 id="audit-findings-heading">Findings explorer</h2><p><?= number_format((int) ($page['total'] ?? 0)) ?> matching findings · page <?= (int) ($page['page'] ?? 1) ?> of <?= (int) ($page['pages'] ?? 1) ?></p></div><a class="button button-outline" href="/question-audit/export?format=csv&amp;<?= $escape(http_build_query(array_filter($filters, static fn(mixed $v): bool => is_scalar($v) && (string) $v !== ''))) ?>">Export filtered CSV</a></div>
+    <form class="audit-filter-form" method="get" action="/question-audit#findings">
+        <label>Search<input type="search" name="search" value="<?= $escape($filters['search'] ?? '') ?>" placeholder="Question ID, evidence, subject"></label>
+        <label>Board<select name="board"><option value="">All boards</option><?php foreach ((array) ($catalog['boards'] ?? []) as $id => $label): ?><option value="<?= $escape($id) ?>"<?= ($filters['board'] ?? '') === $id ? ' selected' : '' ?>><?= $escape($label) ?></option><?php endforeach; ?></select></label>
+        <label>Subject<select name="subject"><option value="">All subjects</option><?php foreach ((array) ($catalog['subjects'] ?? []) as $subject): ?><option value="<?= $escape($subject) ?>"<?= ($filters['subject'] ?? '') === $subject ? ' selected' : '' ?>><?= $escape($subject) ?></option><?php endforeach; ?></select></label>
+        <label>Topic<input type="search" name="topic" list="audit-topic-list" value="<?= $escape($filters['topic'] ?? '') ?>"><datalist id="audit-topic-list"><?php foreach ((array) ($catalog['topics'] ?? []) as $topic): ?><option value="<?= $escape($topic) ?>"><?php endforeach; ?></datalist></label>
+        <label>Question ID<input type="search" name="question_id" value="<?= $escape($filters['question_id'] ?? '') ?>"></label>
+        <label>Severity<select name="severity"><option value="">All</option><?php foreach (['CRITICAL','HIGH','MEDIUM','LOW','INFORMATIONAL'] as $value): ?><option value="<?= $value ?>"<?= ($filters['severity'] ?? '') === $value ? ' selected' : '' ?>><?= $value ?></option><?php endforeach; ?></select></label>
+        <label>Finding category<select name="category"><option value="">All categories</option><?php foreach (\App\Services\Question\QuestionAuditService::categories() as $value): ?><option value="<?= $escape($value) ?>"<?= ($filters['category'] ?? '') === $value ? ' selected' : '' ?>><?= $escape(str_replace('_', ' ', $value)) ?></option><?php endforeach; ?></select></label>
+        <label>Finding status<select name="status"><option value="">All</option><?php foreach (['OPEN','REOPENED','STALE','RESOLVED','DISMISSED'] as $value): ?><option value="<?= $value ?>"<?= ($filters['status'] ?? '') === $value ? ' selected' : '' ?>><?= $value ?></option><?php endforeach; ?></select></label>
+        <label>Review status<input type="search" name="review_status" value="<?= $escape($filters['review_status'] ?? '') ?>" placeholder="NOT_REVIEWED"></label>
+        <label>Review category<select name="review_category"><option value="">All review categories</option><?php foreach (\App\Services\Question\QuestionAuditService::categories() as $value): ?><option value="<?= $escape($value) ?>"<?= ($filters['review_category'] ?? '') === $value ? ' selected' : '' ?>><?= $escape(str_replace('_', ' ', $value)) ?></option><?php endforeach; ?></select></label>
+        <label>Source status<input type="search" name="source_status" value="<?= $escape($filters['source_status'] ?? '') ?>" placeholder="SOURCE_VERIFICATION_REQUIRED"></label>
+        <label>Question state<select name="approval_state"><option value="">All states</option><?php foreach (['APPROVED','DRAFT','ACTIVE','PENDING_PROPOSAL','QUARANTINED','OTHER'] as $value): ?><option value="<?= $value ?>"<?= ($filters['approval_state'] ?? '') === $value ? ' selected' : '' ?>><?= $value ?></option><?php endforeach; ?></select></label>
+        <label>Duplicate group<input type="search" name="duplicate_group" value="<?= $escape($filters['duplicate_group'] ?? '') ?>"></label>
+        <label>Assigned reviewer<input type="search" name="assigned_reviewer" value="<?= $escape($filters['assigned_reviewer'] ?? '') ?>"></label>
+        <label>Detected from<input type="date" name="date_from" value="<?= $escape($filters['date_from'] ?? '') ?>"></label>
+        <label>Detected to<input type="date" name="date_to" value="<?= $escape($filters['date_to'] ?? '') ?>"></label>
+        <label>Sort<select name="sort"><?php foreach (['PRIORITY'=>'Review priority','SEVERITY'=>'Severity','AGE'=>'Oldest first','BOARD'=>'Board','SUBJECT'=>'Subject'] as $value => $label): ?><option value="<?= $value ?>"<?= ($page['sort'] ?? 'PRIORITY') === $value ? ' selected' : '' ?>><?= $escape($label) ?></option><?php endforeach; ?></select></label>
+        <label>Rows<select name="per_page"><?php foreach ([25,50,100] as $size): ?><option value="<?= $size ?>"<?= (int) ($page['per_page'] ?? 25) === $size ? ' selected' : '' ?>><?= $size ?></option><?php endforeach; ?></select></label>
+        <button class="button" type="submit">Apply filters</button><a class="button button-outline" href="/question-audit#findings">Clear</a>
+    </form>
+    <?php if (($page['items'] ?? []) === []): ?><div class="audit-empty-state"><strong>No findings match these filters.</strong><p>Change a filter or run an audit for the selected scope.</p></div><?php else: ?>
+    <form id="audit-bulk-form" method="post" action="/question-audit/bulk">
+        <input type="hidden" name="csrf_token" value="<?= $escape($csrfToken ?? '') ?>"><input type="hidden" name="return" value="<?= $escape($returnUrl) ?>">
+        <div class="audit-bulk-bar"><label><input type="checkbox" id="audit-select-page"> Select this page</label><select name="action"><option value="MARK_REVIEW">Mark selected for academic review</option><option value="REQUEST_SOURCE">Request source verification</option><option value="SET_REVIEW_CATEGORY">Assign review category to selected</option><option value="RERUN_SELECTED">Rerun selected question audits</option></select><select name="review_category" aria-label="Review category"><?php foreach (\App\Services\Question\QuestionAuditService::categories() as $category): ?><option value="<?= $escape($category) ?>"><?= $escape(str_replace('_', ' ', $category)) ?></option><?php endforeach; ?></select><button class="button button-outline" type="submit">Apply selected</button><button class="button button-outline" type="button" id="audit-export-selected">Export selected</button><small>Bulk actions cannot approve questions or dismiss findings.</small></div>
+        <div class="audit-table-wrap"><table class="audit-table"><thead><tr><th scope="col">Select</th><th scope="col">Question</th><th scope="col">Board · subject · topic</th><th scope="col">Finding</th><th scope="col">Evidence / reason</th><th scope="col">State</th><th scope="col">Detected</th></tr></thead><tbody>
+        <?php foreach ((array) $page['items'] as $finding): $questionUrl = '/question-audit/question?' . http_build_query(['id' => (string) ($finding['question_id'] ?? ''), 'source' => (string) ($finding['source'] ?? 'CANONICAL'), 'key' => (string) ($finding['question_key'] ?? ''), 'return' => $returnUrl]); ?>
+            <tr><td><input class="audit-row-select" type="checkbox" name="selected_ids[]" value="<?= $escape((string) ($finding['question_key'] ?? ((string) ($finding['source'] ?? 'CANONICAL') . ':' . (string) ($finding['question_id'] ?? '')))) ?>" aria-label="Select question <?= $escape($finding['question_id'] ?? '') ?> (<?= $escape($finding['source'] ?? '') ?>)"></td>
+                <td><a class="audit-question-link" href="<?= $escape($questionUrl) ?>">#<?= $escape($finding['question_id'] ?? '') ?></a><small><?= $escape($finding['source'] ?? '') ?></small></td>
+                <td><?= $escape($finding['board_id'] ?? '') ?><small><?= $escape($finding['subject_id'] ?? '') ?></small><small><?= $escape($finding['topic_id'] ?? '') ?></small></td>
+                <td><span class="severity-pill severity-<?= strtolower($escape($finding['severity'] ?? 'informational')) ?>"><?= $escape($finding['severity'] ?? '') ?></span><strong><?= $escape($finding['title'] ?? $finding['code'] ?? '') ?></strong><small><?= $escape($finding['category'] ?? '') ?> · <?= $escape($finding['classification'] ?? '') ?></small></td>
+                <td><details><summary>View evidence</summary><p><?= $escape($finding['evidence'] ?? '') ?></p><p class="audit-reason"><?= $escape($finding['reason'] ?? '') ?></p></details></td>
+                <td><?= $escape($finding['status'] ?? '') ?><small><?= $escape($finding['review_status'] ?? 'NOT_REVIEWED') ?></small><small><?= $escape($finding['review_category'] ?? '') ?></small></td>
+                <td><time datetime="<?= $escape($finding['detected_at'] ?? '') ?>"><?= $escape($finding['detected_at'] ?? '') ?></time></td>
+            </tr>
+        <?php endforeach; ?>
+        </tbody></table></div>
+    </form>
+    <nav class="audit-pagination" aria-label="Findings pages"><span><?= count($page['items']) ?> shown of <?= (int) $page['total'] ?></span><div><?php if ((int) $page['page'] > 1): ?><a class="button button-outline" rel="prev" href="<?= $escape($queryForPage((int) $page['page'] - 1)) ?>">Previous</a><?php endif; ?><?php if ((int) $page['page'] < (int) $page['pages']): ?><a class="button button-outline" rel="next" href="<?= $escape($queryForPage((int) $page['page'] + 1)) ?>">Next</a><?php endif; ?></div></nav>
+    <?php endif; ?>
+</section>
+<script src="/assets/js/question-audit.js" defer></script>
