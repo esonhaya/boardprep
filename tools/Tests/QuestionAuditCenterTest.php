@@ -190,6 +190,12 @@ $assert(($record['academic_verification_status'] ?? '') === 'QUALIFIED_REVIEW_RE
 $reopened = array_values(array_filter($json->all('question-audit-findings'), static fn(array $finding): bool => ($finding['question_key'] ?? '') === 'CANONICAL:999001' && ($finding['code'] ?? '') === 'QUALIFIED_CONTENT_REVIEW'));
 $assert(($reopened[0]['status'] ?? '') === 'REOPENED', 'A previously resolved finding did not reopen when its content fingerprint changed.');
 
+$subjectScoped = $audit->startRun(['subject' => 'english'], 'subject');
+$subjectItems = array_values(array_filter($json->all('question-audit-run-items'), static fn(array $item): bool => ($item['run_id'] ?? '') === ($subjectScoped['run_id'] ?? '')));
+$assert($subjectScoped['total'] > 0 && count(array_filter($subjectItems, static fn(array $item): bool => ($item['subject_id'] ?? '') !== 'english')) === 0, 'Subject-specific scope included another subject.');
+while ($subjectScoped['status'] === 'RUNNING') $subjectScoped = $audit->processBatch(250);
+$assert($subjectScoped['status'] === 'COMPLETED', 'Subject-specific audit did not complete and reconcile.');
+
 $scoped = $audit->startRun(['board' => 'architecture'], 'board');
 $scopedItems = array_values(array_filter($json->all('question-audit-run-items'), static fn(array $item): bool => ($item['run_id'] ?? '') === ($scoped['run_id'] ?? '')));
 $assert($scoped['total'] > 0 && count(array_filter($scopedItems, static fn(array $item): bool => ($item['board_id'] ?? '') !== 'architecture')) === 0, 'Board-specific scope included another board.');
