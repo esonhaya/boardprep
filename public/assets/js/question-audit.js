@@ -69,6 +69,7 @@
     label.textContent = `${run.status} · ${run.stage}`;
     detail.textContent = `${Number(run.processed || 0).toLocaleString()} processed · ${Number(run.remaining || 0).toLocaleString()} remaining · ${Number(run.failed_checks ?? run.failed ?? 0).toLocaleString()} failed checks · duplicate stage ${Number(run.duplicate_processed || 0).toLocaleString()} / ${Number(run.total || 0).toLocaleString()} · checkpoint ${run.last_checkpoint_at || 'pending'}`;
     if (run.status === 'RUNNING') attachCancel();
+    else document.getElementById('audit-cancel-button')?.remove();
     if (run.status === 'CANCELLED') {
       start.disabled = true;
       label.textContent = 'CANCELLED · checkpoint saved';

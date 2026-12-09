@@ -45,7 +45,7 @@ test.describe('Question Audit Center browser acceptance', () => {
     await page.goto(`${developerBase}/question-audit`);
     await page.evaluate(() => {
       const nativeTimeout = window.setTimeout.bind(window);
-      window.setTimeout = (callback, delay, ...args) => nativeTimeout(callback, delay === 30 ? 5000 : delay, ...args);
+      window.setTimeout = (callback, delay, ...args) => nativeTimeout(callback, delay === 30 ? 30000 : delay, ...args);
     });
     await page.locator('#audit-mode').selectOption('question');
     await page.locator('#question-audit-run-form input[name="question_id"]').fill('1610');
@@ -59,6 +59,7 @@ test.describe('Question Audit Center browser acceptance', () => {
     await checkpointResponse;
     const cancelButton = page.getByRole('button', { name: 'Cancel after current checkpoint' });
     await expect(cancelButton).toBeVisible();
+    await expect(cancelButton).toBeEnabled();
     const cancellationResponse = page.waitForResponse(async (response) => {
       if (!response.url().endsWith('/question-audit/cancel') || response.request().method() !== 'POST') return false;
       const payload = await response.json().catch(() => null);
