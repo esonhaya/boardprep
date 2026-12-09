@@ -86,11 +86,34 @@ $assert(hash_equals($canonicalHash, hash('sha256', json_encode($json->all('quest
 $records = $json->all('question-audit-records');
 $findings = $json->all('question-audit-findings');
 $assert(count($records) === 279 && count(array_unique(array_column($records, 'id'))) === 279, 'Not every fixture question and proposal received one stable audit record.');
+$assert(count(array_filter($records, static function (array $record): bool {
+    $checks = array_column((array) ($record['coverage_checks'] ?? []), null, 'check');
+    return ($checks['DUPLICATE_SIMILARITY']['status'] ?? '') === 'CHECKED'
+        && ($checks['SOURCE_EVIDENCE']['status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED';
+})) === 279, 'Completed duplicate or source-verification coverage was not persisted on every question record.');
 $findingIds = array_column($findings, 'id');
 $assert(count($findingIds) === count(array_unique($findingIds)), 'Repeated findings accumulated duplicate IDs.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['code'] ?? '') === 'CONFLICTING_DUPLICATE_ANSWER')) >= 2, 'Reordered duplicate choices with different keyed answers were not surfaced as a review cue.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'INVALID_ANSWER_KEY')) === 1, 'An invalid answer key was not detected.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'MISSING_EXPLANATION')) === 1, 'A missing explanation was not detected.');
+$ruleChangeKey = 'CANONICAL:999003';
+$ruleChangeRecordId = 'qar-' . hash('sha256', $ruleChangeKey);
+$ruleChangeRecord = $json->find('question-audit-records', $ruleChangeRecordId);
+$ruleChangeFinding = null;
+foreach ($findings as $finding) if (($finding['question_key'] ?? '') === $ruleChangeKey && ($finding['code'] ?? '') === 'INVALID_ANSWER_KEY') { $ruleChangeFinding = $finding; break; }
+$assert(is_array($ruleChangeRecord) && is_array($ruleChangeFinding), 'A synthetic issue was unavailable for the audit-rule version transition.');
+$ruleChangeRecord['audit_version'] = '0.9.0';
+$json->update('question-audit-records', $ruleChangeRecordId, $ruleChangeRecord);
+$ruleChangeRun = $audit->startRun(['question_id' => '999003', 'source' => 'CANONICAL'], 'question', ['999003']);
+while ($ruleChangeRun['status'] === 'RUNNING') $ruleChangeRun = $audit->processBatch(1);
+$ruleChangeRecord = $json->find('question-audit-records', $ruleChangeRecordId);
+$ruleChangeFinding = $json->find('question-audit-findings', (string) $ruleChangeFinding['id']);
+$ruleChangeChecks = array_column((array) ($ruleChangeRecord['coverage_checks'] ?? []), null, 'check');
+$assert(($ruleChangeRecord['audit_version'] ?? '') === \App\Services\Question\QuestionAuditService::RULE_VERSION
+    && ($ruleChangeChecks['DUPLICATE_SIMILARITY']['status'] ?? '') === 'CHECKED'
+    && ($ruleChangeChecks['SOURCE_EVIDENCE']['status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED'
+    && ($ruleChangeFinding['status'] ?? '') === 'OPEN'
+    && !isset($ruleChangeFinding['stale_from_status']), 'A rules-only re-audit left coverage pending or reopened an unchanged finding.');
 $page = $audit->findingsPage(['category' => 'DUPLICATE_SIMILARITY', 'per_page' => 10, 'page' => 1, 'sort' => 'SEVERITY']);
 $assert($page['total'] > 0 && count($page['items']) <= 10, 'Duplicate findings filters or pagination did not work.');
 $export = $audit->findingsForExport([], ['CANONICAL:999001']);

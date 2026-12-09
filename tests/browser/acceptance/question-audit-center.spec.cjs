@@ -18,6 +18,17 @@ test.describe('Question Audit Center browser acceptance', () => {
     await expect(boardFilter).toHaveValue('let');
     await expect(page.locator('.audit-empty-state')).toContainText('No findings match these filters');
 
+    await page.goto(`${developerBase}/question-audit`);
+    await page.locator('#audit-mode').selectOption('question');
+    await page.locator('#question-audit-run-form input[name="question_id"]').fill('1610');
+    const auditCompletion = page.waitForResponse(async (response) => {
+      if (!response.url().endsWith('/question-audit/process') || response.request().method() !== 'POST') return false;
+      const payload = await response.json().catch(() => null);
+      return payload?.ok === true && ['COMPLETED', 'COMPLETED_WITH_FAILURES'].includes(payload.run?.status);
+    }, { timeout: 120000 });
+    await page.getByRole('button', { name: 'Run selected audit' }).click();
+    await auditCompletion;
+
     const returnUrl = encodeURIComponent('/question-audit?board=let&status=OPEN');
     const detail = await page.goto(`${developerBase}/question-audit/question?id=1610&source=CANONICAL&return=${returnUrl}`);
     expect(detail?.status()).toBe(200);

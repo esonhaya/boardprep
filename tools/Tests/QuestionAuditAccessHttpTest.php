@@ -29,7 +29,8 @@ $detail = $http->request('GET', '/question-audit/question', [
     'id' => (string) $question['id'], 'source' => 'CANONICAL',
 ], [], $local);
 if ($detail['status'] !== 200 || !str_contains($detail['output'], 'Current answer key')
-    || !str_contains($detail['output'], 'Automated findings and historical review')) {
+    || !str_contains($detail['output'], 'Automated findings and historical review')
+    || str_contains($detail['output'], 'AUDIT_OPERATION_FAILED')) {
     throw new RuntimeException('The local question audit detail view could not render the inspected question (HTTP '
         . $detail['status'] . '): ' . substr(strip_tags($detail['output']), 0, 360));
 }

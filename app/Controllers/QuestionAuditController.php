@@ -49,7 +49,7 @@ final class QuestionAuditController extends BaseDeveloperController
             'pageTitle' => 'Question Audit · ' . $id, 'detail' => $detail,
             'csrfToken' => CsrfTokenService::token(),
             'returnUrl' => self::safeReturn(Request::queryString('return')),
-            'notice' => self::safeError(Request::queryString('notice')),
+            'notice' => Request::queryString('notice') === '' ? '' : self::safeError(Request::queryString('notice')),
         ]);
     }
 

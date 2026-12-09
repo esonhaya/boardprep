@@ -16,7 +16,7 @@ use RuntimeException;
  */
 final class QuestionAuditService
 {
-    public const RULE_VERSION = '1.0.0';
+    public const RULE_VERSION = '1.0.1';
     public const PAGE_SIZE = 25;
     public const MAX_PAGE_SIZE = 100;
     public const BATCH_SIZE = 250;
@@ -178,10 +178,13 @@ final class QuestionAuditService
                     $records[$previous['id']] = $previous;
                     $staleRecordsChanged = true;
                 }
+                $contentChanged = ($previous['content_fingerprint'] ?? '') !== $item['content_fingerprint'];
                 foreach ($findingsByRecordId[(string) $item['audit_record_id']] ?? [] as $findingId) {
                     $finding = $findings[$findingId] ?? null;
                     if (!is_array($finding) || ($finding['audit_record_id'] ?? '') !== $item['audit_record_id']
                         || in_array($finding['status'] ?? '', ['RESOLVED', 'DISMISSED', 'STALE'], true)) continue;
+                    $finding['stale_from_status'] = (string) ($finding['status'] ?? 'OPEN');
+                    $finding['stale_reason'] = $contentChanged ? 'CONTENT_CHANGED' : 'AUDIT_RULE_VERSION_CHANGED';
                     $finding['status'] = 'STALE';
                     $finding['stale_at'] = gmdate(DATE_ATOM);
                     $findings[$findingId] = $finding;
@@ -343,13 +346,15 @@ final class QuestionAuditService
                             $findings[$finding['id']] = $finding;
                             $record['automated_findings'] = array_values(array_unique(array_merge((array) ($record['automated_findings'] ?? []), [$finding['id']])));
                         }
-                        foreach ((array) ($record['coverage_checks'] ?? []) as &$check) {
+                        $coverageChecks = is_array($record['coverage_checks'] ?? null) ? $record['coverage_checks'] : [];
+                        foreach ($coverageChecks as &$check) {
                             if (is_array($check) && ($check['check'] ?? '') === 'DUPLICATE_SIMILARITY') {
                                 $check['status'] = 'CHECKED';
                                 $check['reason'] = 'Exact, reordered-choice, repeated-explanation, and bounded near-duplicate candidate grouping completed; all similarity candidates still require human interpretation.';
                             }
                         }
                         unset($check);
+                        $record['coverage_checks'] = $coverageChecks;
                         $record['duplicate_check_status'] = 'CHECKED';
                         $records[$record['id']] = $record;
                     }
@@ -713,6 +718,8 @@ final class QuestionAuditService
         $this->upsert(self::RECORDS, $record);
         foreach ($this->allFindings() as $finding) {
             if (!is_array($finding) || ($finding['question_key'] ?? '') !== $key || in_array($finding['status'] ?? '', ['RESOLVED', 'DISMISSED'], true)) continue;
+            $finding['stale_from_status'] = (string) ($finding['status'] ?? 'OPEN');
+            $finding['stale_reason'] = 'MANUAL_RECHECK';
             $finding['status'] = 'STALE';
             $finding['stale_at'] = gmdate(DATE_ATOM);
             $this->upsert(self::FINDINGS, $finding);
@@ -848,7 +855,7 @@ final class QuestionAuditService
             ['check' => 'ANSWER_EXPLANATION_CONSISTENCY', 'status' => 'CHECKED_WITH_LIMITS', 'reason' => 'No general semantic or factual proof is performed.'],
             ['check' => 'DUPLICATE_SIMILARITY', 'status' => 'PENDING_DUPLICATE_STAGE'],
             ['check' => 'ACADEMIC_SCOPE', 'status' => 'REQUIRES_QUALIFIED_REVIEW', 'reason' => 'Blueprint alignment and examination relevance require a qualified reviewer.'],
-            ['check' => 'SOURCE_EVIDENCE', 'status' => empty($q['source_ids']) && trim((string) $q['source_reference']) === '' ? 'SOURCE_VERIFICATION_REQUIRED' : 'REFERENCES_PRESENT_NOT_VERIFIED', 'reason' => 'No claim-level source verification was performed by this audit.'],
+            ['check' => 'SOURCE_EVIDENCE', 'status' => 'SOURCE_VERIFICATION_REQUIRED', 'reason' => 'No source claim, source currentness, or reference reachability was externally verified by this audit.'],
             ['check' => 'MATH_NOTATION', 'status' => $mathDetected ? 'SCREENED' : 'NOT_APPLICABLE', 'reason' => $mathDetected ? '' : 'No mathematical notation or numeric expression was detected.'],
             ['check' => 'IMAGE_TABLE_REQUIREMENT', 'status' => preg_match('/\b(?:figure|diagram|image|table|chart|graph)\b/i', $stem) ? 'SCREENED' : 'NOT_APPLICABLE', 'reason' => preg_match('/\b(?:figure|diagram|image|table|chart|graph)\b/i', $stem) ? '' : 'The stem does not refer to a visual or table.'],
         ];
@@ -952,14 +959,19 @@ final class QuestionAuditService
         if (in_array($status, ['RESOLVED', 'DISMISSED'], true) && ($old['content_fingerprint'] ?? '') !== $fingerprint) {
             $old['history'][] = ['status' => $status, 'resolution' => $old['resolution'] ?? null, 'at' => gmdate(DATE_ATOM)];
             $status = 'REOPENED';
-        } elseif ($status === 'STALE') $status = 'REOPENED';
+        } elseif ($status === 'STALE') {
+            $contentChanged = ($old['content_fingerprint'] ?? '') !== $fingerprint || ($old['stale_reason'] ?? '') === 'CONTENT_CHANGED';
+            if ($contentChanged) $status = 'REOPENED';
+            else $status = in_array($old['stale_from_status'] ?? '', ['OPEN', 'REOPENED'], true) ? (string) $old['stale_from_status'] : 'OPEN';
+        }
         $new['status'] = $status;
         $new['history'] = is_array($old['history'] ?? null) ? $old['history'] : [];
         if (isset($old['resolution'])) $new['resolution'] = $old['resolution'];
-        if ($status === 'REOPENED') $new['reopened_at'] = gmdate(DATE_ATOM);
+        if ($status === 'REOPENED') $new['reopened_at'] = (string) ($old['reopened_at'] ?? gmdate(DATE_ATOM));
         $new['detected_at'] = (string) ($old['detected_at'] ?? $new['detected_at']);
         $new['last_seen_at'] = gmdate(DATE_ATOM);
         $new['content_fingerprint'] = $fingerprint;
+        unset($new['stale_from_status'], $new['stale_reason'], $new['stale_at']);
         return $new;
     }
 
@@ -969,6 +981,8 @@ final class QuestionAuditService
         foreach ($findings as $id => &$finding) {
             if (!is_array($finding) || ($finding['audit_record_id'] ?? '') !== $recordId || isset($found[$id]) || in_array($finding['status'] ?? '', ['RESOLVED', 'DISMISSED'], true)) continue;
             if (($finding['content_fingerprint'] ?? '') !== $fingerprint) {
+                $finding['stale_from_status'] = (string) ($finding['status'] ?? 'OPEN');
+                $finding['stale_reason'] = 'CONTENT_CHANGED';
                 $finding['status'] = 'STALE';
                 $finding['stale_at'] = gmdate(DATE_ATOM);
             }
