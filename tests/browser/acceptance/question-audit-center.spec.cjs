@@ -14,7 +14,8 @@ test.describe('Question Audit Center browser acceptance', () => {
 
     const boardList = await page.goto(`${developerBase}/question-audit?board=let&status=OPEN`);
     expect(boardList?.status()).toBe(200);
-    await expect(page.getByLabel('Board', { exact: false })).toHaveValue('let');
+    const boardFilter = page.locator('.audit-filter-form select[name="board"]');
+    await expect(boardFilter).toHaveValue('let');
     await expect(page.locator('.audit-empty-state')).toContainText('No findings match these filters');
 
     const returnUrl = encodeURIComponent('/question-audit?board=let&status=OPEN');
@@ -26,7 +27,7 @@ test.describe('Question Audit Center browser acceptance', () => {
 
     await page.getByRole('link', { name: 'Return to findings' }).click();
     await expect(page).toHaveURL(/\/question-audit\?board=let&status=OPEN/);
-    await expect(page.getByLabel('Board', { exact: false })).toHaveValue('let');
+    await expect(page.locator('.audit-filter-form select[name="board"]')).toHaveValue('let');
     await assertPageHealthy(page, testInfo, 'question-audit-center-filter-return', { screenshot: false });
     recordBrowserEvidence('question-audit-center', {
       inventory_count: 9399,
