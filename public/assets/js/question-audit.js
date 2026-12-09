@@ -50,7 +50,8 @@
       try {
         const payload = await post('/question-audit/cancel');
         show(payload.run);
-        error.textContent = 'Audit cancelled at its saved checkpoint. Resume it when ready.';
+        error.textContent = 'Audit cancelled at its saved checkpoint. Reload to resume it when ready.';
+        window.location.reload();
       } catch (exception) {
         button.disabled = false;
         cancelRequested = false;
@@ -61,13 +62,19 @@
 
   const show = (run) => {
     panel.classList.add('is-active');
+    panel.dataset.status = String(run.status || '');
     const value = Math.max(0, Math.min(100, Number(run.progress_percent || 0)));
     progress.value = value;
     percent.textContent = `${value}%`;
     label.textContent = `${run.status} · ${run.stage}`;
     detail.textContent = `${Number(run.processed || 0).toLocaleString()} processed · ${Number(run.remaining || 0).toLocaleString()} remaining · ${Number(run.failed_checks ?? run.failed ?? 0).toLocaleString()} failed checks · duplicate stage ${Number(run.duplicate_processed || 0).toLocaleString()} / ${Number(run.total || 0).toLocaleString()} · checkpoint ${run.last_checkpoint_at || 'pending'}`;
     if (run.status === 'RUNNING') attachCancel();
-    if (run.status !== 'RUNNING') {
+    if (run.status === 'CANCELLED') {
+      start.disabled = true;
+      label.textContent = 'CANCELLED · checkpoint saved';
+      error.textContent = 'Resume from the saved checkpoint to continue this audit.';
+    }
+    if (run.status !== 'RUNNING' && run.status !== 'CANCELLED') {
       start.disabled = false;
       label.textContent = `${run.status} · ${run.stage}`;
       if (run.status === 'COMPLETED' || run.status === 'COMPLETED_WITH_FAILURES') {
@@ -124,7 +131,11 @@
     }
   });
 
-  if (panel.dataset.active === '1') attachCancel();
+  if (panel.dataset.active === '1' && panel.dataset.status === 'RUNNING') attachCancel();
+  if (panel.dataset.active === '1' && panel.dataset.status === 'CANCELLED') {
+    start.disabled = true;
+    error.textContent = 'Resume from the saved checkpoint to continue this audit.';
+  }
 
   const selectPage = document.getElementById('audit-select-page');
   if (selectPage) selectPage.addEventListener('change', () => {

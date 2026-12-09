@@ -204,6 +204,18 @@ $resumedAudit = new \App\Services\Question\QuestionAuditService($json, $fixture)
 while ($firstChunk['status'] === 'RUNNING') $firstChunk = $resumedAudit->processBatch(250);
 $assert($firstChunk['status'] === 'COMPLETED', 'An interrupted run could not resume from its saved checkpoint.');
 
+$cancelRun = $audit->startRun(['question_id' => '999001', 'source' => 'CANONICAL'], 'question', ['999001']);
+$cancelProgress = $audit->processBatch(1);
+$assert($cancelProgress['status'] === 'RUNNING' && $cancelProgress['processed'] === 1, 'The cancellation fixture did not reach a persisted checkpoint.');
+$cancelled = $audit->cancelRun();
+$assert($cancelled['status'] === 'CANCELLED' && $cancelled['progress_percent'] < 100 && $cancelled['cancelled_at'] !== null, 'Cancellation did not retain an incomplete checkpoint.');
+$assert(($audit->summary()['active_run']['status'] ?? '') === 'CANCELLED', 'The dashboard did not expose the cancelled run for resumption.');
+$expectFailure(fn() => $audit->startRun(['board' => 'architecture'], 'board'), 'AUDIT_RUN_ALREADY_ACTIVE', 'replacing a cancelled checkpoint');
+$resumed = (new \App\Services\Question\QuestionAuditService($json, $fixture))->processBatch(1);
+$assert($resumed['status'] === 'RUNNING' && $resumed['processed'] === 1 && $resumed['resume_count'] === 1, 'A cancelled audit could not resume from its saved checkpoint.');
+while ($resumed['status'] === 'RUNNING') $resumed = $audit->processBatch(1);
+$assert($resumed['status'] === 'COMPLETED' && $resumed['processed'] === 1 && $resumed['duplicate_processed'] === 1, 'A resumed cancelled audit did not finish and reconcile.');
+
 $correctionService = new \App\Services\Question\QuestionAuditService($json, $fixture);
 $original = $json->find('questions', '999001');
 $correction = $correctionService->createCorrectionProposal('999001', $reviewerId, [

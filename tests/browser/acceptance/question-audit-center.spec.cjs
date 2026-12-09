@@ -41,12 +41,53 @@ test.describe('Question Audit Center browser acceptance', () => {
     await page.getByRole('link', { name: 'Return to findings' }).click();
     await expect(page).toHaveURL(/\/question-audit\?board=let&status=OPEN/);
     await expect(page.locator('.audit-filter-form select[name="board"]')).toHaveValue('let');
+
+    await page.goto(`${developerBase}/question-audit`);
+    await page.evaluate(() => {
+      const nativeTimeout = window.setTimeout.bind(window);
+      window.setTimeout = (callback, delay, ...args) => nativeTimeout(callback, delay === 30 ? 5000 : delay, ...args);
+    });
+    await page.locator('#audit-mode').selectOption('question');
+    await page.locator('#question-audit-run-form input[name="question_id"]').fill('1610');
+    const checkpointResponse = page.waitForResponse(async (response) => {
+      if (!response.url().endsWith('/question-audit/process') || response.request().method() !== 'POST') return false;
+      const payload = await response.json().catch(() => null);
+      return payload?.ok === true && payload.run?.status === 'RUNNING'
+        && payload.run?.stage === 'STRUCTURAL_AND_QUALITY_CHECKS' && payload.run?.processed === 1;
+    }, { timeout: 120000 });
+    await page.getByRole('button', { name: 'Run selected audit' }).click();
+    await checkpointResponse;
+    const cancelButton = page.getByRole('button', { name: 'Cancel after current checkpoint' });
+    await expect(cancelButton).toBeVisible();
+    const cancellationResponse = page.waitForResponse(async (response) => {
+      if (!response.url().endsWith('/question-audit/cancel') || response.request().method() !== 'POST') return false;
+      const payload = await response.json().catch(() => null);
+      return payload?.ok === true && payload.run?.status === 'CANCELLED';
+    }, { timeout: 120000 });
+    const cancellationReload = page.waitForNavigation({ waitUntil: 'load', timeout: 120000 });
+    page.once('dialog', (dialog) => dialog.accept());
+    await cancelButton.click();
+    await Promise.all([cancellationResponse, cancellationReload]);
+    const resumeButton = page.getByRole('button', { name: 'Resume from saved checkpoint' });
+    await expect(resumeButton).toBeVisible();
+    await expect(page.locator('#audit-progress-label')).toContainText('CANCELLED');
+    const resumedCompletion = page.waitForResponse(async (response) => {
+      if (!response.url().endsWith('/question-audit/process') || response.request().method() !== 'POST') return false;
+      const payload = await response.json().catch(() => null);
+      return payload?.ok === true && payload.run?.status === 'COMPLETED';
+    }, { timeout: 120000 });
+    const resumedReload = page.waitForNavigation({ waitUntil: 'load', timeout: 120000 });
+    await resumeButton.click();
+    await Promise.all([resumedCompletion, resumedReload]);
+    await expect(page.getByRole('button', { name: 'Resume from saved checkpoint' })).toHaveCount(0);
+
     await assertPageHealthy(page, testInfo, 'question-audit-center-filter-return', { screenshot: false });
     recordBrowserEvidence('question-audit-center', {
       inventory_count: 9399,
       board_count: 10,
       historical_question_inspected: '1610',
       filters_preserved_on_return: true,
+      cancelled_run_resumed_from_checkpoint: true,
       result: 'PASS',
     }, testInfo);
   });

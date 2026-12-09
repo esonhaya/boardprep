@@ -143,7 +143,7 @@ final class QuestionAuditService
             'question_states' => $states,
             'subject_counts' => $this->subjectCounts($inventory['items']),
             'boards' => array_values($boards),
-            'active_run' => is_array($run) && ($run['status'] ?? '') === 'RUNNING' ? $this->runProgress($run) : null,
+            'active_run' => is_array($run) && in_array(($run['status'] ?? ''), ['RUNNING', 'CANCELLED'], true) ? $this->runProgress($run) : null,
             'last_successful_audit' => $this->lastSuccessfulAudit($run),
             'audit_version' => self::RULE_VERSION,
             'audit_storage_bytes' => $this->auditStorageBytes(),
@@ -157,7 +157,7 @@ final class QuestionAuditService
     {
         return $this->withLock(function () use ($filters, $mode, $selectedIds): array {
             $active = $this->currentRun();
-            if (is_array($active) && ($active['status'] ?? '') === 'RUNNING') throw new RuntimeException('AUDIT_RUN_ALREADY_ACTIVE');
+            if (is_array($active) && in_array(($active['status'] ?? ''), ['RUNNING', 'CANCELLED'], true)) throw new RuntimeException('AUDIT_RUN_ALREADY_ACTIVE');
             $inventory = $this->inventory(true);
             if ($inventory['error'] !== '') throw new RuntimeException('QUESTION_INVENTORY_UNAVAILABLE:' . $inventory['error']);
             $records = $this->indexById($this->storage->all(self::RECORDS));
@@ -261,7 +261,15 @@ final class QuestionAuditService
     {
         return $this->withLock(function () use ($limit): array {
             $run = $this->currentRun();
-            if (!is_array($run) || ($run['status'] ?? '') !== 'RUNNING') throw new RuntimeException('NO_ACTIVE_AUDIT_RUN');
+            if (!is_array($run)) throw new RuntimeException('NO_ACTIVE_AUDIT_RUN');
+            if (($run['status'] ?? '') === 'CANCELLED') {
+                $run['status'] = 'RUNNING';
+                $run['completed_at'] = null;
+                $run['resumed_at'] = gmdate(DATE_ATOM);
+                $run['resume_count'] = (int) ($run['resume_count'] ?? 0) + 1;
+                $run['last_checkpoint_at'] = gmdate(DATE_ATOM);
+                $this->upsert(self::RUNS, $run);
+            } elseif (($run['status'] ?? '') !== 'RUNNING') throw new RuntimeException('NO_ACTIVE_AUDIT_RUN');
             $limit = max(1, min(self::BATCH_SIZE, $limit));
             $items = $this->storage->all(self::ITEMS);
             $pending = [];
@@ -401,7 +409,8 @@ final class QuestionAuditService
             $run = $this->currentRun();
             if (!is_array($run) || ($run['status'] ?? '') !== 'RUNNING') throw new RuntimeException('NO_ACTIVE_AUDIT_RUN');
             $run['status'] = 'CANCELLED';
-            $run['completed_at'] = gmdate(DATE_ATOM);
+            $run['cancelled_at'] = gmdate(DATE_ATOM);
+            $run['completed_at'] = null;
             $run['last_checkpoint_at'] = gmdate(DATE_ATOM);
             $this->upsert(self::RUNS, $run);
             return $this->runProgress($run);
@@ -1221,7 +1230,7 @@ final class QuestionAuditService
         $total = max(1, (int) ($run['scope_total'] ?? 0));
         $processed = (int) ($run['processed'] ?? 0);
         $dupes = (int) ($run['duplicate_processed'] ?? 0);
-        $completed = in_array($run['status'] ?? '', ['COMPLETED', 'COMPLETED_WITH_FAILURES', 'COMPLETED_WITH_SOURCE_CHANGES', 'FAILED_RECONCILIATION', 'CANCELLED'], true);
+        $completed = in_array($run['status'] ?? '', ['COMPLETED', 'COMPLETED_WITH_FAILURES', 'COMPLETED_WITH_SOURCE_CHANGES', 'FAILED_RECONCILIATION'], true);
         $overallProcessed = $processed + (int) ($run['failed'] ?? 0) + min($total, $dupes);
         $overallTotal = $total * 2;
         return [
@@ -1232,7 +1241,8 @@ final class QuestionAuditService
             'total' => (int) ($run['scope_total'] ?? 0), 'inventory_total' => (int) ($run['inventory_total'] ?? 0),
             'progress_percent' => $completed ? 100 : min(99, (int) floor(100 * $overallProcessed / max(1, $overallTotal))),
             'started_at' => (string) ($run['started_at'] ?? ''), 'completed_at' => $run['completed_at'] ?? null,
-            'last_checkpoint_at' => (string) ($run['last_checkpoint_at'] ?? ''),
+            'cancelled_at' => $run['cancelled_at'] ?? null, 'resumed_at' => $run['resumed_at'] ?? null,
+            'resume_count' => (int) ($run['resume_count'] ?? 0), 'last_checkpoint_at' => (string) ($run['last_checkpoint_at'] ?? ''),
             'failure_reasons' => array_slice((array) ($run['failure_reasons'] ?? []), 0, 100),
             'audit_version' => (string) ($run['audit_version'] ?? ''),
         ];
