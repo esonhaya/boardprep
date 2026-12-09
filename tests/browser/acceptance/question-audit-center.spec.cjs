@@ -45,7 +45,13 @@ test.describe('Question Audit Center browser acceptance', () => {
     await page.goto(`${developerBase}/question-audit`);
     await page.evaluate(() => {
       const nativeTimeout = window.setTimeout.bind(window);
-      window.setTimeout = (callback, delay, ...args) => nativeTimeout(callback, delay === 30 ? 30000 : delay, ...args);
+      window.setTimeout = (callback, delay, ...args) => {
+        if (delay === 30) {
+          window.__questionAuditReleaseNextBatch = () => callback(...args);
+          return 0;
+        }
+        return nativeTimeout(callback, delay, ...args);
+      };
     });
     await page.locator('#audit-mode').selectOption('question');
     await page.locator('#question-audit-run-form input[name="question_id"]').fill('1610');
@@ -57,18 +63,22 @@ test.describe('Question Audit Center browser acceptance', () => {
     }, { timeout: 120000 });
     await page.getByRole('button', { name: 'Run selected audit' }).click();
     await checkpointResponse;
+    await page.waitForFunction(() => typeof window.__questionAuditReleaseNextBatch === 'function');
     const cancelButton = page.getByRole('button', { name: 'Cancel after current checkpoint' });
     await expect(cancelButton).toBeVisible();
     await expect(cancelButton).toBeEnabled();
     const cancellationResponse = page.waitForResponse(async (response) => {
-      if (!response.url().endsWith('/question-audit/cancel') || response.request().method() !== 'POST') return false;
-      const payload = await response.json().catch(() => null);
-      return payload?.ok === true && payload.run?.status === 'CANCELLED';
+      return response.url().endsWith('/question-audit/cancel') && response.request().method() === 'POST';
     }, { timeout: 120000 });
     const cancellationReload = page.waitForNavigation({ waitUntil: 'load', timeout: 120000 });
     page.once('dialog', (dialog) => dialog.accept());
     await cancelButton.click();
-    await Promise.all([cancellationResponse, cancellationReload]);
+    const cancelResponse = await cancellationResponse;
+    expect(cancelResponse.status()).toBe(200);
+    const cancelPayload = await cancelResponse.json();
+    expect(cancelPayload.ok).toBe(true);
+    expect(cancelPayload.run?.status).toBe('CANCELLED');
+    await cancellationReload;
     const resumeButton = page.getByRole('button', { name: 'Resume from saved checkpoint' });
     await expect(resumeButton).toBeVisible();
     await expect(page.locator('#audit-progress-label')).toContainText('CANCELLED');

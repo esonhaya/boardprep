@@ -115,5 +115,9 @@ jobs:
             ${{ env.BOARDPREP_BROWSER_EVIDENCE_DIR }}/
             !${{ env.BOARDPREP_BROWSER_EVIDENCE_DIR }}/account-fixture-private.json
             !${{ env.BOARDPREP_BROWSER_EVIDENCE_DIR }}/**/*.private.json
+            !${{ env.BOARDPREP_BROWSER_EVIDENCE_DIR }}/screenshots/**
+            !${{ env.BOARDPREP_BROWSER_EVIDENCE_DIR }}/test-results/**
+            !${{ env.BOARDPREP_BROWSER_EVIDENCE_DIR }}/**/*.png
+            !${{ env.BOARDPREP_BROWSER_EVIDENCE_DIR }}/**/*.zip
           if-no-files-found: ignore
           retention-days: 14
