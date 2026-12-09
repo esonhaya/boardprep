@@ -76,6 +76,17 @@ $numericQuestion = $makeQuestion(999008, 'Calculate the distance using the state
 $numericQuestion['calculation'] = ['operation' => 'rate_times_time', 'inputs' => [8, 8], 'expected' => 60];
 $numericAnswerMismatch = $makeQuestion(999009, 'Calculate the distance using the stated rate and time for this separate fixture.', ['64', '60', '70', '80'], '60');
 $numericAnswerMismatch['calculation'] = ['operation' => 'rate_times_time', 'inputs' => [8, 8], 'expected' => 64];
+$mathSignChoices = $makeQuestion(999010, 'The distractor is 4n−3. Which expression represents the stated quantity?', ['4n−3', '4n+3', 'n+7', '3n+4'], '4n+3');
+$mathSignChoices['explanation'] = 'Option B is correct because the positive constant is added to four groups.';
+$mathSpacingDuplicate = $makeQuestion(999011, 'Which expression is repeated in the options?', ['4n + 3', '4n+3', 'n+7', '3n+4'], '4n+3');
+$radicalDistinctChoice = $makeQuestion(999012, 'Which response is a distinct radical value?', ['5', '√5', '∞', '25'], '√5');
+$radicalDistinctChoice['explanation'] = 'Option B is correct because the radical sign remains part of the value.';
+$punctuationDistinctChoices = $makeQuestion(999013, 'Which punctuation completes the sentence?', [
+    'The museum opened in 1910; however, its catalog was published in 1912.',
+    'The museum opened in 1910; however its catalog was published in 1912.',
+    'The museum opened in 1910 however, its catalog was published in 1912.',
+    'The museum opened in 1910, however its catalog was published in 1912.',
+], 'The museum opened in 1910; however, its catalog was published in 1912.');
 $draftQuestion = $makeQuestion(999003, 'Calculate the result from the missing data.', [], 'not-a-choice', 'draft', false);
 $draftQuestion['calculation_required'] = true;
 $questions = [
@@ -88,6 +99,10 @@ $questions = [
     $duplicateChoiceIds,
     $numericQuestion,
     $numericAnswerMismatch,
+    $mathSignChoices,
+    $mathSpacingDuplicate,
+    $radicalDistinctChoice,
+    $punctuationDistinctChoices,
 ];
 $json->replace('questions', $questions);
 $canonicalHash = hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
@@ -116,14 +131,14 @@ $proposalWorkflow->recordRevision($proposalId, $proposalReviewerId, $proposalVer
 
 $audit = new \App\Services\Question\QuestionAuditService($json, $fixture);
 $start = $audit->startRun([], 'all');
-$assert($start['total'] === 285, 'Full inventory did not include all nine canonical fixture records plus the 276 pending B695 proposals.');
+$assert($start['total'] === 289, 'Full inventory did not include all thirteen canonical fixture records plus the 276 pending B695 proposals.');
 $run = $start;
 for ($guard = 0; $guard < 20 && $run['status'] === 'RUNNING'; $guard++) $run = $audit->processBatch(250);
-$assert($run['status'] === 'COMPLETED' && $run['processed'] === 285 && $run['failed'] === 0, 'Full synthetic audit did not complete and reconcile.');
+$assert($run['status'] === 'COMPLETED' && $run['processed'] === 289 && $run['failed'] === 0, 'Full synthetic audit did not complete and reconcile.');
 $summary = $audit->summary();
-$assert($summary['audited_questions'] === 285 && $summary['coverage_percent'] === 100.0, 'Audit coverage did not reconcile with the complete inventory: ' . json_encode(['audited' => $summary['audited_questions'], 'coverage' => $summary['coverage_percent'], 'records' => $summary['total_auditable_records'], 'stale' => $summary['stale_questions']]));
-$assert($summary['question_states']['ACTIVE'] === 8 && $summary['question_states']['DRAFT'] === 1 && $summary['question_states']['PENDING_PROPOSAL'] === 276, 'Canonical and pending proposal states were not kept separate.');
-$assert($summary['canonical_questions'] === 9 && $summary['pending_proposals'] === 276 && $summary['total_proposal_revisions'] === 1 && $summary['total_auditable_records'] === 285, 'Canonical questions, proposal records, proposal revisions, and auditable records were conflated.');
+$assert($summary['audited_questions'] === 289 && $summary['coverage_percent'] === 100.0, 'Audit coverage did not reconcile with the complete inventory: ' . json_encode(['audited' => $summary['audited_questions'], 'coverage' => $summary['coverage_percent'], 'records' => $summary['total_auditable_records'], 'stale' => $summary['stale_questions']]));
+$assert($summary['question_states']['ACTIVE'] === 12 && $summary['question_states']['DRAFT'] === 1 && $summary['question_states']['PENDING_PROPOSAL'] === 276, 'Canonical and pending proposal states were not kept separate.');
+$assert($summary['canonical_questions'] === 13 && $summary['pending_proposals'] === 276 && $summary['total_proposal_revisions'] === 1 && $summary['total_auditable_records'] === 289, 'Canonical questions, proposal records, proposal revisions, and auditable records were conflated.');
 $revisedProposalDetail = $audit->questionDetail('9124', 'PENDING_PROPOSAL');
 $assert(is_array($revisedProposalDetail) && str_contains((string) $revisedProposalDetail['question']['question'], '[synthetic audit revision]')
     && (int) ($revisedProposalDetail['raw']['_audit_current_revision_number'] ?? 0) === 1,
@@ -137,12 +152,12 @@ $assert($summary['boards'][0]['label'] !== '' && count($summary['boards']) === 1
 $assert(hash_equals($canonicalHash, hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR))), 'An audit run changed canonical question content.');
 $records = $json->all('question-audit-records');
 $findings = $json->all('question-audit-findings');
-$assert(count($records) === 285 && count(array_unique(array_column($records, 'id'))) === 285, 'Not every fixture question and proposal received one stable audit record.');
+$assert(count($records) === 289 && count(array_unique(array_column($records, 'id'))) === 289, 'Not every fixture question and proposal received one stable audit record.');
 $assert(count(array_filter($records, static function (array $record): bool {
     $checks = array_column((array) ($record['coverage_checks'] ?? []), null, 'check');
     return ($checks['DUPLICATE_SIMILARITY']['status'] ?? '') === 'CHECKED'
         && ($checks['SOURCE_EVIDENCE']['status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED';
-})) === 285, 'Completed duplicate or source-verification coverage was not persisted on every question record.');
+})) === 289, 'Completed duplicate or source-verification coverage was not persisted on every question record.');
 $registryCodes = array_column(\App\Services\Question\QuestionAuditService::ruleRegistry(), 'code');
 $findingCodes = array_values(array_unique(array_column($findings, 'code')));
 $assert(count($registryCodes) >= 50 && count($registryCodes) === count(array_unique($registryCodes)), 'The versioned audit registry is incomplete or contains duplicate rule IDs.');
@@ -160,6 +175,14 @@ $assert(count(array_filter($findings, static fn(array $finding): bool => ($findi
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999007' && ($finding['code'] ?? '') === 'DUPLICATE_CHOICE_IDS')) === 1, 'Duplicate answer-choice IDs were not reported.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999008' && ($finding['code'] ?? '') === 'NUMERICAL_FORMULA_METADATA_MISMATCH')) === 1, 'A deterministic mismatch in a supported formula record was not surfaced.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999009' && ($finding['code'] ?? '') === 'NUMERICAL_ANSWER_METADATA_DISAGREEMENT' && ($finding['classification'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED')) === 1, 'A numeric answer disagreement was not retained as a qualified review cue.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999010' && ($finding['code'] ?? '') === 'DUPLICATE_ANSWER_CHOICES')) === 0, 'Mathematically distinct positive and negative choices were falsely marked as duplicates.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999010' && ($finding['code'] ?? '') === 'INVALID_ANSWER_KEY')) === 0, 'A signed algebraic answer did not resolve to its matching choice.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999010' && ($finding['code'] ?? '') === 'ANSWER_EXPLANATION_CONFLICT_CUE')) === 0, 'Answer-option resolution collapsed distinct positive and negative choices.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999010' && ($finding['code'] ?? '') === 'POSSIBLE_ANSWER_LEAKAGE')) === 0, 'A distractor with a different mathematical sign was mistaken for a leaked keyed answer.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999011' && ($finding['code'] ?? '') === 'DUPLICATE_ANSWER_CHOICES')) === 1, 'Equivalent duplicate math choices with spacing variation were missed.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999012' && ($finding['code'] ?? '') === 'DUPLICATE_ANSWER_CHOICES')) === 0, 'A radical sign was stripped so a distinct radical and integer choice were falsely marked as duplicates.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999012' && in_array(($finding['code'] ?? ''), ['EMPTY_CHOICE', 'INVALID_ANSWER_KEY', 'ANSWER_EXPLANATION_CONFLICT_CUE'], true))) === 0, 'A symbolic choice was treated as empty or failed answer-key resolution.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999013' && ($finding['code'] ?? '') === 'DUPLICATE_ANSWER_CHOICES')) === 0, 'Punctuation-sensitive grammar choices were falsely marked as duplicates.');
 $equivalentConflict = array_filter($findings, static fn(array $finding): bool => in_array(($finding['question_id'] ?? ''), ['999004', '999005'], true) && ($finding['code'] ?? '') === 'CONFLICTING_DUPLICATE_ANSWER');
 $assert($equivalentConflict === [], 'Equivalent correct choices represented by answer text and option letter were falsely labeled conflicting.');
 $numericRecord = $json->find('question-audit-records', 'qar-' . hash('sha256', 'CANONICAL:999008'));

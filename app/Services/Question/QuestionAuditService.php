@@ -16,7 +16,7 @@ use RuntimeException;
  */
 final class QuestionAuditService
 {
-    public const RULE_VERSION = '1.1.0';
+    public const RULE_VERSION = '1.1.1';
     public const PAGE_SIZE = 25;
     public const MAX_PAGE_SIZE = 100;
     public const BATCH_SIZE = 100;
@@ -972,7 +972,7 @@ final class QuestionAuditService
         elseif (!in_array(strtolower((string) $q['difficulty']), ['easy', 'medium', 'hard'], true)) $add('INVALID_DIFFICULTY_METADATA', 'STRUCTURAL_INTEGRITY', 'LOW', 'AUTOMATED_CONFIRMED_DEFECT', 'Difficulty value is not recognized', 'Stored difficulty: ' . $this->clip((string) $q['difficulty'], 50), 'Use a supported difficulty value or an explicitly governed alternative.', true);
         $choices = (array) $q['choices'];
         if ($choices === []) $add('MISSING_CHOICES', 'STRUCTURAL_INTEGRITY', 'CRITICAL', 'AUTOMATED_CONFIRMED_DEFECT', 'Choices are missing', 'The record contains no answer choices.', 'The stored question has no selectable answer options.', true);
-        $choiceTexts = array_map(static fn(array $choice): string => self::normalizeText((string) ($choice['text'] ?? '')), $choices);
+        $choiceTexts = array_map(static fn(array $choice): string => self::normalizeChoiceText((string) ($choice['text'] ?? '')), $choices);
         if (count(array_filter($choiceTexts, static fn(string $text): bool => $text === '')) > 0) $add('EMPTY_CHOICE', 'STRUCTURAL_INTEGRITY', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'A choice is empty', 'At least one choice has no text.', 'An empty option is not a usable response.', true);
         $nonEmptyChoices = array_values(array_filter($choiceTexts, static fn(string $text): bool => $text !== ''));
         if (count($nonEmptyChoices) !== count(array_unique($nonEmptyChoices))) $add('DUPLICATE_ANSWER_CHOICES', 'STRUCTURAL_INTEGRITY', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'Duplicate answer choices', 'Two or more answer choices normalize to identical text.', 'Duplicate options can create ambiguous scoring.', true);
@@ -986,8 +986,8 @@ final class QuestionAuditService
         elseif ($answer !== '' && ($choices === [] || !$this->answerResolves($answer, $choices)) && $correctOptions === []) $add('INVALID_ANSWER_KEY', 'STRUCTURAL_INTEGRITY', 'CRITICAL', 'AUTOMATED_CONFIRMED_DEFECT', 'Answer key does not resolve to a choice', 'Stored answer: ' . $this->clip($answer, 100), 'The answer key must identify one of the stored choices.', true);
         if (count($correctOptions) > 1) $add('MULTIPLE_CORRECT_MARKERS', 'STRUCTURAL_INTEGRITY', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'Multiple choices are marked correct', count($correctOptions) . ' options are marked correct.', 'The current single-answer question type supports one answer.', true);
         $normalizedAnswer = $keyedIndex !== null
-            ? self::normalizeText((string) ($choices[$keyedIndex]['text'] ?? ''))
-            : (count($correctOptions) === 1 ? self::normalizeText((string) ($correctOptions[0]['text'] ?? '')) : self::normalizeText($answer));
+            ? self::normalizeChoiceText((string) ($choices[$keyedIndex]['text'] ?? ''))
+            : (count($correctOptions) === 1 ? self::normalizeChoiceText((string) ($correctOptions[0]['text'] ?? '')) : self::normalizeChoiceText($answer));
         $types = ['multiple_choice', 'multiple-choice', 'mcq', 'true_false', 'true-false', 'boolean'];
         if (!in_array((string) $q['type'], $types, true)) $add('INVALID_QUESTION_TYPE', 'STRUCTURAL_INTEGRITY', 'MEDIUM', 'AUTOMATED_CONFIRMED_DEFECT', 'Question type is not recognized', 'Stored type: ' . $this->clip((string) $q['type'], 60), 'The audit recognizes only currently supported multiple choice and true/false forms.', true);
         if (!isset(self::BOARD_LABELS[$q['board_id']])) $add('INVALID_BOARD_MAPPING', 'ACADEMIC_SCOPE', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'Board mapping is not recognized', 'Stored board: ' . $this->clip((string) $q['board_id'], 80), 'Board ID is not one of the ten registered BoardPrep examination codes.', true);
@@ -997,10 +997,10 @@ final class QuestionAuditService
         elseif (TaxonomyStorageService::find('taxonomy/topics', (string) $q['topic_id']) === null) $add('TOPIC_MAPPING_REVIEW', 'ACADEMIC_SCOPE', 'MEDIUM', 'QUALIFIED_REVIEW_REQUIRED', 'Topic mapping needs review', 'Stored topic: ' . $this->clip((string) $q['topic_id'], 100), 'The topic was not found in the currently registered topic catalog; a qualified reviewer must verify it.');
         $explanation = trim((string) $q['explanation']);
         if ($explanation === '') $add('MISSING_EXPLANATION', 'ANSWER_EXPLANATION', 'MEDIUM', 'AUTOMATED_CONFIRMED_DEFECT', 'Explanation is missing', 'Explanation text is empty.', 'Learners and reviewers need an explanation to inspect the reasoning.', true);
-        elseif ($answer !== '' && self::normalizeText($explanation) === self::normalizeText($answer)) $add('EXPLANATION_REPEATS_ANSWER', 'ANSWER_EXPLANATION', 'LOW', 'HEURISTIC_REVIEW_CUE', 'Explanation only repeats the answer', $this->clip($explanation, 160), 'The explanation contains no additional reasoning according to normalized text comparison.');
+        elseif ($answer !== '' && self::normalizeChoiceText($explanation) === self::normalizeChoiceText($answer)) $add('EXPLANATION_REPEATS_ANSWER', 'ANSWER_EXPLANATION', 'LOW', 'HEURISTIC_REVIEW_CUE', 'Explanation only repeats the answer', $this->clip($explanation, 160), 'The explanation contains no additional reasoning according to normalized text comparison.');
         $leakPhrase = $keyedIndex !== null ? (string) ($choices[$keyedIndex]['text'] ?? '') : $answer;
-        $normalizedLeakPhrase = self::normalizeText($leakPhrase);
-        if (mb_strlen($normalizedLeakPhrase) >= 4 && $stem !== '' && preg_match('/(?<![\p{L}\p{N}])' . preg_quote($normalizedLeakPhrase, '/') . '(?![\p{L}\p{N}])/iu', self::normalizeText($stem)) === 1) $add('POSSIBLE_ANSWER_LEAKAGE', 'QUESTION_QUALITY', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Possible answer leakage in the stem', 'The full keyed option text appears as a phrase in the question stem.', 'This phrase match is only a review cue; option wording may be repeated for context and does not prove the answer is exposed.');
+        $normalizedLeakPhrase = self::normalizeChoiceText($leakPhrase);
+        if (mb_strlen($normalizedLeakPhrase) >= 4 && $stem !== '' && preg_match('/(?<![\p{L}\p{N}])' . preg_quote($normalizedLeakPhrase, '/') . '(?![\p{L}\p{N}])/iu', self::normalizeChoiceText($stem)) === 1) $add('POSSIBLE_ANSWER_LEAKAGE', 'QUESTION_QUALITY', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Possible answer leakage in the stem', 'The full keyed option text appears as a phrase in the question stem.', 'This phrase match is only a review cue; option wording may be repeated for context and does not prove the answer is exposed.');
         if ($stem !== '' && !str_contains($stem, '?') && preg_match('/\b(?:which|what|how|why|when|where|who|select|choose|identify|calculate|determine|find|state|explain|name|alin|ano|sino|kailan|saan|paano|bakit|piliin|tukuyin|kwentahin|kalkulahin)\b/iu', $stem) !== 1) $add('INCOMPLETE_STEM_REVIEW', 'QUESTION_QUALITY', 'LOW', 'HEURISTIC_REVIEW_CUE', 'Question stem may not state a clear task', $this->clip($stem, 180), 'Automated wording cues did not find a common interrogative, task verb, Filipino question cue, or question mark; inspect the full context before deciding.');
         if (preg_match('/\b(?:sometimes|often|usually|generally|as needed|if appropriate|somewhat|may vary)\b/i', $stem) === 1) $add('AMBIGUOUS_WORDING_CUE', 'QUESTION_QUALITY', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Wording may permit more than one interpretation', $this->clip($stem, 180), 'A broad qualifier can be appropriate in context; a reviewer should check whether the stem narrows the intended condition and answer.');
         if (preg_match('/\b(?:both|all)\s+(?:a\s+and\s+b|of the following)\b/i', $stem) === 1 && preg_match('/\b(?:neither|none)\b/i', $stem) === 1) $add('CONTRADICTORY_WORDING_CUE', 'QUESTION_QUALITY', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Potentially contradictory wording', $this->clip($stem, 180), 'A bounded phrase pattern found inclusive and exclusive wording together; a human must assess the actual meaning.');
@@ -1036,7 +1036,7 @@ final class QuestionAuditService
         elseif (trim((string) $q['source_ids'][0] ?? '') !== '' || $reference !== '') $add('SOURCE_CLAIM_REVIEW_REQUIRED', 'SOURCE_EVIDENCE', 'MEDIUM', 'SOURCE_VERIFICATION_REQUIRED', 'Source claim needs item-level verification', 'Reference is present, but this audit did not inspect the cited source content or verify the claim.', 'A qualified reviewer must confirm the source identity, applicable edition or effective date, claim support, and scope.');
         if ($answer !== '' && count($choices) >= 3) {
             $answerLength = mb_strlen($answer);
-            $distractorLengths = array_map(static fn(array $choice): int => mb_strlen((string) $choice['text']), array_filter($choices, fn(array $choice): bool => self::normalizeText((string) $choice['text']) !== self::normalizeText($answer)));
+            $distractorLengths = array_map(static fn(array $choice): int => mb_strlen((string) $choice['text']), array_filter($choices, fn(array $choice): bool => self::normalizeChoiceText((string) $choice['text']) !== self::normalizeChoiceText($answer)));
             if ($distractorLengths !== [] && max($distractorLengths) > max(20, $answerLength * 4)) $add('DISTRACTOR_LENGTH_OUTLIER', 'QUESTION_QUALITY', 'LOW', 'HEURISTIC_REVIEW_CUE', 'A distractor has a strong length difference', 'At least one non-answer choice is more than four times the answer length.', 'Review for answer-length cues and implausible distractors.');
         }
         if ($keyedIndex !== null && $explanation !== '' && preg_match_all('/\b(?:option|choice|answer)\s+([A-H])\b/i', $explanation, $optionMentions) > 0) {
@@ -1387,20 +1387,20 @@ final class QuestionAuditService
 
     private function answerResolves(string $answer, array $choices): bool
     {
-        $needle = self::normalizeText($answer);
+        $needle = self::normalizeChoiceText($answer);
         foreach ($choices as $index => $choice) {
-            $text = self::normalizeText((string) ($choice['text'] ?? ''));
-            if ($needle !== '' && ($needle === $text || $needle === self::normalizeText((string) ($choice['id'] ?? '')) || in_array(strtoupper($answer), [chr(65 + $index), (string) ($index + 1)], true))) return true;
+            $text = self::normalizeChoiceText((string) ($choice['text'] ?? ''));
+            if ($needle !== '' && ($needle === $text || $needle === self::normalizeChoiceText((string) ($choice['id'] ?? '')) || in_array(strtoupper($answer), [chr(65 + $index), (string) ($index + 1)], true))) return true;
         }
         return false;
     }
 
     private function answerChoiceIndex(string $answer, array $choices): ?int
     {
-        $needle = self::normalizeText($answer);
+        $needle = self::normalizeChoiceText($answer);
         foreach ($choices as $index => $choice) {
-            if ($needle !== '' && ($needle === self::normalizeText((string) ($choice['text'] ?? ''))
-                || $needle === self::normalizeText((string) ($choice['id'] ?? ''))
+            if ($needle !== '' && ($needle === self::normalizeChoiceText((string) ($choice['text'] ?? ''))
+                || $needle === self::normalizeChoiceText((string) ($choice['id'] ?? ''))
                 || in_array(strtoupper($answer), [chr(65 + $index), (string) ($index + 1)], true))) return $index;
         }
         return null;
@@ -1634,6 +1634,21 @@ final class QuestionAuditService
         $value = str_replace(["’", "‘", "“", "”", "—", "–"], ["'", "'", '"', '"', '-', '-'], $value);
         $value = mb_strtolower($value);
         $value = preg_replace('/[^\pL\pN]+/u', ' ', $value) ?? $value;
+        return trim(preg_replace('/\s+/u', ' ', $value) ?? $value);
+    }
+
+    /** Preserve operators so distinct mathematical choices cannot collapse into duplicates. */
+    private static function normalizeChoiceText(string $value): string
+    {
+        $value = html_entity_decode(strip_tags($value), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $value = str_replace(
+            ['’', '‘', '“', '”', '−', '–', '—', '‒', '﹣'],
+            ["'", "'", '"', '"', '-', '-', '-', '-', '-'],
+            $value
+        );
+        $value = mb_strtolower($value);
+        $value = preg_replace('/\s*([+\-×÷=<>^*\/.%±≤≥≠()])\s*/u', '$1', $value) ?? $value;
+        $value = preg_replace('/(?<=\pL)\s+(?=\pN)|(?<=\pN)\s+(?=\pL)/u', '', $value) ?? $value;
         return trim(preg_replace('/\s+/u', ' ', $value) ?? $value);
     }
 
