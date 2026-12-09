@@ -19,7 +19,7 @@ final class QuestionAuditService
     public const RULE_VERSION = '1.0.1';
     public const PAGE_SIZE = 25;
     public const MAX_PAGE_SIZE = 100;
-    public const BATCH_SIZE = 250;
+    public const BATCH_SIZE = 100;
     private const RUNS = 'question-audit-runs';
     private const ITEMS = 'question-audit-run-items';
     private const RECORDS = 'question-audit-records';

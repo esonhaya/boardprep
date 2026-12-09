@@ -91,7 +91,7 @@
     let run = initial;
     show(run);
     while (run.status === 'RUNNING' && !cancelRequested) {
-      const payload = await post('/question-audit/process', { limit: '250' });
+      const payload = await post('/question-audit/process', { limit: '100' });
       run = payload.run;
       show(run);
       await new Promise((resolve) => window.setTimeout(resolve, 30));
@@ -123,7 +123,7 @@
     try {
       resume.disabled = true;
       error.textContent = '';
-      const payload = await post('/question-audit/process', { limit: '250' });
+      const payload = await post('/question-audit/process', { limit: '100' });
       await continueRun(payload.run);
       window.location.reload();
     } catch (exception) {
