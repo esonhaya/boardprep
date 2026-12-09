@@ -21,7 +21,7 @@ The developer route is absent in `APP_ENV=production`; the controller repeats th
 
 ## Audit data and updates
 
-The audit stores run checkpoints, question fingerprints, records, findings and reviewer history in private runtime collections (`question-audit-runs`, `question-audit-records`, `question-audit-findings`, `question-audit-review-state`, and `question-audit-items`). JSON mode stores these as private application JSON collections; SQLite mode stores them in dedicated audit tables. The collections are separate from canonical question content.
+The audit stores run checkpoints, question fingerprints, records, findings and reviewer history in private runtime collections (`question-audit-runs`, `question-audit-run-items`, `question-audit-records`, `question-audit-findings`, and `question-audit-review-state`). JSON mode stores these as private application JSON collections; SQLite mode stores them in dedicated audit tables. The collections are separate from canonical question content.
 
 The first audit run initializes the collections. Normal resumable runs preserve checkpoints and stable finding IDs. Before replacing an installation, back up the full private runtime directory. During an application update, preserve that runtime directory unchanged; do not copy it into the public release package. JSON and SQLite database migrations retain the named audit collections, and changing storage drivers requires the application's normal supported data migration rather than manually copying individual audit files.
 
