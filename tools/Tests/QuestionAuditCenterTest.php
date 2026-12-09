@@ -63,39 +63,108 @@ $a = 'The evidence supports the limited conclusion stated in the report.';
 $b = 'The evidence proves a cause that the report did not examine.';
 $c = 'The evidence is unrelated to the reported outcome.';
 $d = 'No conclusion is possible from any observation.';
+$equivalentStem = 'Which response is most directly supported by this evidence?';
+$equivalentChoices = ['A limited conclusion supported by the report.', 'A cause not examined in the report.', 'A conclusion unrelated to the observations.', 'No evidence is available.'];
+$duplicateIdOne = $makeQuestion(999006, 'Which rule applies to this first synthetic record?', [$a, $b, $c, $d], $a);
+$duplicateIdTwo = $makeQuestion(999006, 'Which rule applies to this second synthetic record?', [$a, $b, $c, $d], $a);
+$duplicateChoiceIds = $makeQuestion(999007, 'Which listed response is supported?', [$a, $b, $c, $d], $a);
+$duplicateChoiceIds['choices'] = [
+    ['id' => 'answer', 'text' => $a], ['id' => 'answer', 'text' => $b],
+    ['id' => 'c', 'text' => $c], ['id' => 'd', 'text' => $d],
+];
+$numericQuestion = $makeQuestion(999008, 'Calculate the distance using the stated rate and time.', ['64', '60', '70', '80'], '60');
+$numericQuestion['calculation'] = ['operation' => 'rate_times_time', 'inputs' => [8, 8], 'expected' => 60];
+$numericAnswerMismatch = $makeQuestion(999009, 'Calculate the distance using the stated rate and time for this separate fixture.', ['64', '60', '70', '80'], '60');
+$numericAnswerMismatch['calculation'] = ['operation' => 'rate_times_time', 'inputs' => [8, 8], 'expected' => 64];
+$draftQuestion = $makeQuestion(999003, 'Calculate the result from the missing data.', [], 'not-a-choice', 'draft', false);
+$draftQuestion['calculation_required'] = true;
 $questions = [
     $makeQuestion(999001, $stem, [$a, $b, $c, $d], $a),
     $makeQuestion(999002, $stem, [$d, $c, $b, $a], $b),
-    $makeQuestion(999003, 'Calculate the result from the missing data.', [], 'not-a-choice', 'draft', false),
+    $draftQuestion,
+    $makeQuestion(999004, $equivalentStem, $equivalentChoices, $equivalentChoices[0]),
+    $makeQuestion(999005, $equivalentStem, $equivalentChoices, 'A'),
+    $duplicateIdOne,
+    $duplicateChoiceIds,
+    $numericQuestion,
+    $numericAnswerMismatch,
 ];
 $json->replace('questions', $questions);
 $canonicalHash = hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
 
+$firstProposal = \App\Services\Question\AcademicReviewProposalService::find('9124');
+$assert(is_array($firstProposal), 'The synthetic proposal revision fixture could not find its B695 proposal.');
+$proposalReviewerId = 'account-' . bin2hex(random_bytes(16));
+$json->replace('academic-reviewer-authorizations', [[
+    'id' => 'audit-test-proposal-editor-grant', 'account_id' => $proposalReviewerId, 'authorization_status' => 'ACTIVE',
+    'qualification_type' => 'SUBJECT_EXPERT', 'qualification_reference' => 'synthetic proposal revision test only',
+    'authorized_by' => 'test fixture', 'authorized_at' => gmdate(DATE_ATOM), 'expires_at' => '2099-12-31T23:59:59+00:00',
+    'scopes' => [['board_id' => (string) $firstProposal['board_id'], 'subject_id' => (string) $firstProposal['subject_id'], 'capabilities' => ['REVIEW', 'EDIT_PROPOSAL']]],
+]]);
+$proposalId = (string) $firstProposal['id'];
+$proposalWorkflow = new \App\Services\Question\AcademicReviewWorkflowService($json, \App\Services\Question\AcademicReviewProposalService::all(), new \App\Services\Question\AcademicReviewerAuthorizationService($json), $fixture);
+$proposalVersion = $proposalWorkflow->version($proposalId);
+$proposalWorkflow->assign($proposalId, $proposalReviewerId, $proposalVersion);
+$proposalVersion = $proposalWorkflow->version($proposalId);
+$proposalWorkflow->startReview($proposalId, $proposalReviewerId, $proposalVersion);
+$proposalVersion = $proposalWorkflow->version($proposalId);
+$proposalWorkflow->decide($proposalId, $proposalReviewerId, ['proposal_version' => $proposalVersion, 'decision' => 'REQUEST_REVISION', 'rationale' => 'Synthetic fixture requests one test-only revision to validate audit inventory freshness.']);
+$proposalVersion = $proposalWorkflow->version($proposalId);
+$revisedProposalContent = (array) $firstProposal['proposed_question'];
+$revisedProposalContent['stem'] .= ' [synthetic audit revision]';
+$proposalWorkflow->recordRevision($proposalId, $proposalReviewerId, $proposalVersion, $revisedProposalContent, 'Synthetic test-only revision validates latest proposal auditing and does not alter canonical question content.');
+
 $audit = new \App\Services\Question\QuestionAuditService($json, $fixture);
 $start = $audit->startRun([], 'all');
-$assert($start['total'] === 279, 'Full inventory did not include the three canonical fixture questions plus the 276 pending B695 proposals.');
+$assert($start['total'] === 285, 'Full inventory did not include all nine canonical fixture records plus the 276 pending B695 proposals.');
 $run = $start;
 for ($guard = 0; $guard < 20 && $run['status'] === 'RUNNING'; $guard++) $run = $audit->processBatch(250);
-$assert($run['status'] === 'COMPLETED' && $run['processed'] === 279 && $run['failed'] === 0, 'Full synthetic audit did not complete and reconcile.');
+$assert($run['status'] === 'COMPLETED' && $run['processed'] === 285 && $run['failed'] === 0, 'Full synthetic audit did not complete and reconcile.');
 $summary = $audit->summary();
-$assert($summary['audited_questions'] === 279 && $summary['coverage_percent'] === 100.0, 'Audit coverage did not reconcile with the complete inventory.');
-$assert($summary['question_states']['ACTIVE'] === 2 && $summary['question_states']['DRAFT'] === 1 && $summary['question_states']['PENDING_PROPOSAL'] === 276, 'Canonical and pending proposal states were not kept separate.');
+$assert($summary['audited_questions'] === 285 && $summary['coverage_percent'] === 100.0, 'Audit coverage did not reconcile with the complete inventory: ' . json_encode(['audited' => $summary['audited_questions'], 'coverage' => $summary['coverage_percent'], 'records' => $summary['total_auditable_records'], 'stale' => $summary['stale_questions']]));
+$assert($summary['question_states']['ACTIVE'] === 8 && $summary['question_states']['DRAFT'] === 1 && $summary['question_states']['PENDING_PROPOSAL'] === 276, 'Canonical and pending proposal states were not kept separate.');
+$assert($summary['canonical_questions'] === 9 && $summary['pending_proposals'] === 276 && $summary['total_proposal_revisions'] === 1 && $summary['total_auditable_records'] === 285, 'Canonical questions, proposal records, proposal revisions, and auditable records were conflated.');
+$revisedProposalDetail = $audit->questionDetail('9124', 'PENDING_PROPOSAL');
+$assert(is_array($revisedProposalDetail) && str_contains((string) $revisedProposalDetail['question']['question'], '[synthetic audit revision]')
+    && (int) ($revisedProposalDetail['raw']['_audit_current_revision_number'] ?? 0) === 1,
+    'The audit inventory did not read the current proposal revision without duplicating the proposal record.');
+$questionList = $audit->questionsPage(['verification_state' => 'AUTOMATED_CONFIRMED_DEFECT', 'question_per_page' => 10]);
+$assert($questionList['total'] > 0 && count($questionList['items']) <= 10
+    && count(array_filter($questionList['items'], static fn(array $item): bool => !in_array('AUTOMATED_CONFIRMED_DEFECT', $item['verification_states'] ?? [], true))) === 0,
+    'Question-level verification status did not provide an actionable, paginated inventory list.');
 $assert($summary['pending_academic_proposals'] === 276 && $summary['pending_correction_proposals'] === 0, 'Historical academic proposals were conflated with correction proposals.');
 $assert($summary['boards'][0]['label'] !== '' && count($summary['boards']) === 10, 'The dashboard summary omitted one or more of the ten boards.');
 $assert(hash_equals($canonicalHash, hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR))), 'An audit run changed canonical question content.');
 $records = $json->all('question-audit-records');
 $findings = $json->all('question-audit-findings');
-$assert(count($records) === 279 && count(array_unique(array_column($records, 'id'))) === 279, 'Not every fixture question and proposal received one stable audit record.');
+$assert(count($records) === 285 && count(array_unique(array_column($records, 'id'))) === 285, 'Not every fixture question and proposal received one stable audit record.');
 $assert(count(array_filter($records, static function (array $record): bool {
     $checks = array_column((array) ($record['coverage_checks'] ?? []), null, 'check');
     return ($checks['DUPLICATE_SIMILARITY']['status'] ?? '') === 'CHECKED'
         && ($checks['SOURCE_EVIDENCE']['status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED';
-})) === 279, 'Completed duplicate or source-verification coverage was not persisted on every question record.');
+})) === 285, 'Completed duplicate or source-verification coverage was not persisted on every question record.');
+$registryCodes = array_column(\App\Services\Question\QuestionAuditService::ruleRegistry(), 'code');
+$findingCodes = array_values(array_unique(array_column($findings, 'code')));
+$assert(count($registryCodes) >= 50 && count($registryCodes) === count(array_unique($registryCodes)), 'The versioned audit registry is incomplete or contains duplicate rule IDs.');
+$assert(array_diff($findingCodes, $registryCodes) === [], 'A produced finding code is missing from the versioned audit registry: ' . implode(', ', array_diff($findingCodes, $registryCodes)));
+$registryByCode = array_column(\App\Services\Question\QuestionAuditService::ruleRegistry(), null, 'code');
+foreach ($findings as $finding) {
+    $rule = $registryByCode[(string) ($finding['code'] ?? '')] ?? null;
+    $assert(is_array($rule) && ($rule['category'] ?? '') === ($finding['category'] ?? '') && ($rule['classification'] ?? '') === ($finding['classification'] ?? ''), 'A finding category or verification class differs from its versioned rule registry entry: ' . (string) ($finding['code'] ?? 'UNKNOWN'));
+}
 $findingIds = array_column($findings, 'id');
 $assert(count($findingIds) === count(array_unique($findingIds)), 'Repeated findings accumulated duplicate IDs.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['code'] ?? '') === 'CONFLICTING_DUPLICATE_ANSWER')) >= 2, 'Reordered duplicate choices with different keyed answers were not surfaced as a review cue.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'INVALID_ANSWER_KEY')) === 1, 'An invalid answer key was not detected.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'MISSING_EXPLANATION')) === 1, 'A missing explanation was not detected.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999007' && ($finding['code'] ?? '') === 'DUPLICATE_CHOICE_IDS')) === 1, 'Duplicate answer-choice IDs were not reported.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999008' && ($finding['code'] ?? '') === 'NUMERICAL_FORMULA_METADATA_MISMATCH')) === 1, 'A deterministic mismatch in a supported formula record was not surfaced.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999009' && ($finding['code'] ?? '') === 'NUMERICAL_ANSWER_METADATA_DISAGREEMENT' && ($finding['classification'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED')) === 1, 'A numeric answer disagreement was not retained as a qualified review cue.');
+$equivalentConflict = array_filter($findings, static fn(array $finding): bool => in_array(($finding['question_id'] ?? ''), ['999004', '999005'], true) && ($finding['code'] ?? '') === 'CONFLICTING_DUPLICATE_ANSWER');
+$assert($equivalentConflict === [], 'Equivalent correct choices represented by answer text and option letter were falsely labeled conflicting.');
+$numericRecord = $json->find('question-audit-records', 'qar-' . hash('sha256', 'CANONICAL:999008'));
+$numericChecks = array_column((array) ($numericRecord['coverage_checks'] ?? []), null, 'check');
+$assert(($numericChecks['NUMERICAL_CALCULATION']['status'] ?? '') === 'CHECKED', 'Numerical calculation coverage was not persisted for a supported model.');
 $ruleChangeKey = 'CANONICAL:999003';
 $ruleChangeRecordId = 'qar-' . hash('sha256', $ruleChangeKey);
 $ruleChangeRecord = $json->find('question-audit-records', $ruleChangeRecordId);
@@ -307,4 +376,17 @@ while ($sqliteRun['status'] === 'RUNNING') $sqliteRun = $sqliteAudit->processBat
 $assert(count($sqlite->all('question-audit-records')) === 1 && $json->all('question-audit-records') !== [], 'SQLite persistence did not write audit records independently from the JSON runtime.');
 $assert($sqliteRun['status'] === 'COMPLETED', 'SQLite-backed question audit did not complete.');
 
-echo "[PASS] full synthetic inventory, state coverage, duplicate and structural findings, no-repeat persistence, changed-only audit, resume, question detail, pagination/export, scoped human verification, correction proposal integration, and JSON/SQLite persistence.\n";
+// Simulate a malformed legacy JSON source that bypasses the storage API's
+// duplicate-primary-key guard. This fixture runs last so no later write
+// normalizes or rewrites the deliberately malformed question list.
+$questionsPath = $fixture . '/questions.json';
+$malformedQuestions = json_decode((string) file_get_contents($questionsPath), true, 512, JSON_THROW_ON_ERROR);
+$malformedQuestions[] = $duplicateIdTwo;
+file_put_contents($questionsPath, json_encode($malformedQuestions, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n");
+$duplicateIdAudit = new \App\Services\Question\QuestionAuditService($json, $fixture);
+$duplicateIdRun = $duplicateIdAudit->startRun([], 'all');
+while ($duplicateIdRun['status'] === 'RUNNING') $duplicateIdRun = $duplicateIdAudit->processBatch(250);
+$duplicateIdFindings = array_values(array_filter($json->all('question-audit-findings'), static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999006' && ($finding['code'] ?? '') === 'DUPLICATE_QUESTION_ID'));
+$assert($duplicateIdRun['status'] === 'COMPLETED' && count($duplicateIdFindings) === 2, 'Duplicate canonical question IDs were not reported against both records in a malformed legacy source.');
+
+echo "[PASS] full synthetic inventory, state coverage, duplicate and structural findings, normalized answer equivalence, numerical checks, no-repeat persistence, changed-only audit, resume, question detail, pagination/export, scoped human verification, correction proposal integration, and JSON/SQLite persistence.\n";

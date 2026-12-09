@@ -20,19 +20,21 @@ final class QuestionAuditController extends BaseDeveloperController
         self::requireLocalDeveloper();
         $service = new QuestionAuditService();
         try {
+            $query = Request::query();
             $summary = $service->summary();
             $catalog = $service->catalog();
-            $page = $service->findingsPage(Request::query());
+            $page = $service->findingsPage($query);
+            $questionList = (string) ($query['question_list'] ?? '') === '1' ? $service->questionsPage($query) : null;
             self::renderDeveloper('developer/question-audit/index', [
                 'pageTitle' => 'Question Audit Center', 'summary' => $summary,
-                'catalog' => $catalog, 'page' => $page,
+                'catalog' => $catalog, 'page' => $page, 'questionList' => $questionList,
                 'csrfToken' => CsrfTokenService::token(),
             ]);
         } catch (Throwable $exception) {
             self::renderDeveloper('developer/question-audit/index', [
                 'pageTitle' => 'Question Audit Center', 'summary' => [], 'catalog' => ['boards' => [], 'subjects' => [], 'topics' => []],
                 'page' => ['items' => [], 'total' => 0, 'page' => 1, 'pages' => 1, 'filters' => []],
-                'csrfToken' => CsrfTokenService::token(), 'loadError' => self::safeError($exception),
+                'questionList' => null, 'csrfToken' => CsrfTokenService::token(), 'loadError' => self::safeError($exception),
             ]);
         }
     }

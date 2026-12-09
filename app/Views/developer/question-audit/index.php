@@ -4,9 +4,36 @@ $summary = is_array($summary ?? null) ? $summary : [];
 $loadError = (string) ($loadError ?? $summary['inventory_error'] ?? '');
 $catalog = is_array($catalog ?? null) ? $catalog : ['boards' => [], 'subjects' => [], 'topics' => []];
 $page = is_array($page ?? null) ? $page : ['items' => [], 'total' => 0, 'page' => 1, 'pages' => 1, 'filters' => []];
+$questionList = is_array($questionList ?? null) ? $questionList : null;
 $filters = is_array($page['filters'] ?? null) ? $page['filters'] : [];
 $severityCounts = is_array($summary['severity_counts'] ?? null) ? $summary['severity_counts'] : [];
 $states = is_array($summary['question_states'] ?? null) ? $summary['question_states'] : [];
+$workflowStates = is_array($summary['proposal_workflow_states'] ?? null) ? $summary['proposal_workflow_states'] : [];
+$findingClasses = is_array($summary['finding_classification_counts'] ?? null) ? $summary['finding_classification_counts'] : [];
+$metrics = [
+    'Canonical questions' => [(int) ($summary['canonical_questions'] ?? 0), '', ''],
+    'Auditable records' => [(int) ($summary['total_auditable_records'] ?? 0), '', ''],
+    'Audited' => [(int) ($summary['audited_questions'] ?? 0), '', ''],
+    'Audit coverage' => [(float) ($summary['coverage_percent'] ?? 0), '%', ''],
+    'Total findings' => [(int) ($summary['total_findings'] ?? 0), '', ''],
+    'Unique affected questions' => [(int) ($summary['unique_affected_questions'] ?? 0), '', ''],
+    'Confirmed defect findings' => [(int) ($findingClasses['AUTOMATED_CONFIRMED_DEFECT'] ?? 0), '', 'FINDING:AUTOMATED_CONFIRMED_DEFECT'],
+    'Heuristic review cues' => [(int) ($findingClasses['HEURISTIC_REVIEW_CUE'] ?? 0), '', 'FINDING:HEURISTIC_REVIEW_CUE'],
+    'Source verification findings' => [(int) ($findingClasses['SOURCE_VERIFICATION_REQUIRED'] ?? 0), '', 'FINDING:SOURCE_VERIFICATION_REQUIRED'],
+    'Qualified review findings' => [(int) ($findingClasses['QUALIFIED_REVIEW_REQUIRED'] ?? 0), '', 'FINDING:QUALIFIED_REVIEW_REQUIRED'],
+    'Questions with confirmed defects' => [(int) ($summary['questions_with_confirmed_defects'] ?? 0), '', 'QUESTION:AUTOMATED_CONFIRMED_DEFECT'],
+    'Questions with heuristic cues' => [(int) ($summary['questions_with_heuristic_cues'] ?? 0), '', 'QUESTION:HEURISTIC_REVIEW_CUE'],
+    'Questions requiring qualified review' => [(int) ($summary['questions_requiring_human_review'] ?? 0), '', 'QUESTION:QUALIFIED_REVIEW_REQUIRED'],
+    'Questions requiring source verification' => [(int) ($summary['questions_requiring_source_verification'] ?? 0), '', 'QUESTION:SOURCE_VERIFICATION_REQUIRED'],
+    'No automated finding' => [(int) ($summary['questions_without_automated_findings'] ?? 0), '', 'QUESTION:NO_AUTOMATED_FINDING'],
+    'Human verified questions' => [(int) ($summary['human_verified_questions'] ?? 0), '', 'QUESTION:HUMAN_VERIFIED'],
+    'Pending academic proposals' => [(int) ($summary['pending_academic_proposals'] ?? 0), '', ''],
+    'Proposal revisions' => [(int) ($summary['total_proposal_revisions'] ?? 0), '', ''],
+    'Pending correction proposals' => [(int) ($summary['pending_correction_proposals'] ?? 0), '', ''],
+    'Resolved findings' => [(int) ($summary['resolved_findings'] ?? 0), '', ''],
+    'Reopened findings' => [(int) ($summary['reopened_findings'] ?? 0), '', ''],
+    'Stale audit results' => [(int) ($summary['stale_questions'] ?? 0), '', ''],
+];
 $activeRun = is_array($summary['active_run'] ?? null) ? $summary['active_run'] : null;
 $runIsRunning = ($activeRun['status'] ?? '') === 'RUNNING';
 $runIsCancelled = ($activeRun['status'] ?? '') === 'CANCELLED';
@@ -16,6 +43,12 @@ $queryForPage = static function (int $number) use ($filters, $page): string {
     return '/question-audit?' . http_build_query(array_filter($query, static fn(mixed $value): bool => is_scalar($value) && (string) $value !== '')) . '#findings';
 };
 $returnUrl = '/question-audit?' . http_build_query(array_filter($filters + ['page' => $page['page'] ?? 1, 'sort' => $page['sort'] ?? 'PRIORITY'], static fn(mixed $value): bool => is_scalar($value) && (string) $value !== ''));
+$questionFilters = is_array($questionList['filters'] ?? null) ? $questionList['filters'] : [];
+$questionQuery = ['question_list' => 1, 'verification_state' => $questionFilters['verification_state'] ?? ''];
+foreach (['board' => 'question_board', 'subject' => 'question_subject', 'approval_state' => 'question_approval_state', 'question_id' => 'question_id', 'search' => 'question_search'] as $key => $queryKey) if (($questionFilters[$key] ?? '') !== '') $questionQuery[$queryKey] = $questionFilters[$key];
+$questionPageUrl = static function (int $number) use ($questionQuery, $questionList): string {
+    return '/question-audit?' . http_build_query($questionQuery + ['question_page' => $number, 'question_per_page' => $questionList['per_page'] ?? 50]) . '#question-inventory';
+};
 ?>
 <link rel="stylesheet" href="/assets/css/question-audit.css">
 <section class="page-header audit-header">
@@ -26,40 +59,66 @@ $returnUrl = '/question-audit?' . http_build_query(array_filter($filters + ['pag
 <?php if (!empty($loadError)): ?><div class="audit-error" role="alert">Audit data could not be loaded: <?= $escape($loadError) ?>. Check the private storage configuration and try again.</div><?php endif; ?>
 
 <section class="audit-metrics" aria-label="Question audit summary">
-    <?php foreach ([
-        'Question inventory' => ['total_questions', ''],
-        'Audited' => ['audited_questions', ''],
-        'Audit coverage' => ['coverage_percent', '%'],
-        'Confirmed defects' => ['questions_with_confirmed_defects', ''],
-        'Qualified review' => ['questions_requiring_human_review', ''],
-        'Source verification' => ['questions_requiring_source_verification', ''],
-        'No automated finding' => ['questions_without_automated_findings', ''],
-        'Pending academic proposals' => ['pending_academic_proposals', ''],
-        'Pending correction proposals' => ['pending_correction_proposals', ''],
-        'Resolved findings' => ['resolved_findings', ''],
-        'Reopened findings' => ['reopened_findings', ''],
-        'Stale audit results' => ['stale_questions', ''],
-    ] as $label => [$key, $suffix]): ?>
-        <article class="audit-metric"><span><?= $escape($label) ?></span><strong><?= number_format((float) ($summary[$key] ?? 0), $key === 'coverage_percent' ? 2 : 0) ?><?= $suffix ?></strong></article>
+    <?php foreach ($metrics as $label => [$value, $suffix, $classification]): ?>
+        <article class="audit-metric"><span><?php if (str_starts_with($classification, 'FINDING:')): ?><a href="/question-audit?classification=<?= rawurlencode(substr($classification, 8)) ?>#findings"><?= $escape($label) ?></a><?php elseif (str_starts_with($classification, 'QUESTION:')): ?><a href="/question-audit?<?= $escape(http_build_query(['question_list' => 1, 'verification_state' => substr($classification, 9)])) ?>#question-inventory"><?= $escape($label) ?></a><?php else: ?><?= $escape($label) ?><?php endif; ?></span><strong><?= number_format((float) $value, $label === 'Audit coverage' ? 2 : 0) ?><?= $suffix ?></strong></article>
     <?php endforeach; ?>
 </section>
 <section class="audit-meta card" aria-label="Audit status details">
     <div><span>Last successful audit</span><strong><?= $escape($summary['last_successful_audit'] ?? '') ?: 'Not run yet' ?></strong></div>
     <div><span>Audit version</span><strong><?= $escape($summary['audit_version'] ?? '') ?></strong></div>
     <div><span>Audit storage</span><strong><?= number_format((int) ($summary['audit_storage_bytes'] ?? 0)) ?> bytes</strong></div>
-    <div><span>Question states</span><strong>Explicitly approved <?= (int) ($states['APPROVED'] ?? 0) ?> · Active canonical <?= (int) ($states['ACTIVE'] ?? 0) ?> · Drafts <?= (int) ($states['DRAFT'] ?? 0) ?> · Pending proposals <?= (int) ($states['PENDING_PROPOSAL'] ?? 0) ?> · Quarantined <?= (int) ($states['QUARANTINED'] ?? 0) ?> · Other <?= (int) ($states['OTHER'] ?? 0) ?></strong></div>
+    <div><span>Question states</span><strong>Explicitly approved <?= (int) ($states['APPROVED'] ?? 0) ?> · Active canonical <?= (int) ($states['ACTIVE'] ?? 0) ?> · Drafts <?= (int) ($states['DRAFT'] ?? 0) ?> · Pending proposals <?= (int) ($states['PENDING_PROPOSAL'] ?? 0) ?> · Quarantined <?= (int) ($states['QUARANTINED'] ?? 0) ?> · Disabled <?= (int) ($states['DISABLED'] ?? 0) ?> · Other <?= (int) ($states['OTHER'] ?? 0) ?></strong></div>
+    <div><span>Rule registry</span><strong><?= (int) ($summary['audit_rule_count'] ?? 0) ?> rules · <?= number_format((int) ($summary['audit_storage_bytes'] ?? 0)) ?> audit bytes</strong></div>
+    <div><span>Proposal workflow</span><strong><?php $workflowIndex = 0; foreach ($workflowStates as $state => $count): ?><?= $workflowIndex++ > 0 ? ' · ' : '' ?><?= $escape($state) ?> <?= (int) $count ?><?php endforeach; ?></strong></div>
     <p>Canonical items marked <code>active</code> remain counted as production content, not as human-verified academic approvals. Current explicit human-verification count: <?= (int) ($summary['human_verified_questions'] ?? 0) ?>.</p>
 </section>
 
 <section class="card audit-board-section" aria-labelledby="audit-board-heading">
     <div class="audit-section-heading"><div><h2 id="audit-board-heading">All examination boards</h2><p>Open a board's filtered findings list directly.</p></div><span><?= count($summary['boards'] ?? []) ?> board codes</span></div>
     <div class="audit-board-grid">
-        <?php foreach ((array) ($summary['boards'] ?? []) as $board): ?>
+        <?php foreach ((array) ($summary['boards'] ?? []) as $board): $classifications = (array) ($board['classifications'] ?? []); ?>
             <?php $boardUrl = '/question-audit?' . http_build_query(['board' => (string) ($board['id'] ?? ''), 'status' => 'OPEN']) . '#findings'; ?>
-            <a class="audit-board-card" href="<?= $escape($boardUrl) ?>"><strong><?= $escape($board['label'] ?? $board['id'] ?? '') ?></strong><span><?= number_format((int) ($board['total'] ?? 0)) ?> questions · <?= number_format((int) ($board['audited'] ?? 0)) ?> audited</span><small><?= (int) ($board['findings'] ?? 0) ?> open findings · <?= (int) ($board['human_review'] ?? 0) ?> qualified review</small></a>
+            <a class="audit-board-card" href="<?= $escape($boardUrl) ?>"><strong><?= $escape($board['label'] ?? $board['id'] ?? '') ?></strong><span><?= number_format((int) ($board['total'] ?? 0)) ?> questions · <?= number_format((int) ($board['audited'] ?? 0)) ?> audited</span><small><?= (int) ($board['findings'] ?? 0) ?> open / <?= (int) ($board['total_findings'] ?? 0) ?> total findings · <?= (int) ($board['unique_affected'] ?? 0) ?> affected</small><small>Confirmed <?= (int) ($classifications['AUTOMATED_CONFIRMED_DEFECT'] ?? 0) ?> · heuristic <?= (int) ($classifications['HEURISTIC_REVIEW_CUE'] ?? 0) ?> · source <?= (int) ($classifications['SOURCE_VERIFICATION_REQUIRED'] ?? 0) ?> · qualified <?= (int) ($classifications['QUALIFIED_REVIEW_REQUIRED'] ?? 0) ?></small></a>
         <?php endforeach; ?>
     </div>
 </section>
+
+<section class="card audit-subject-section" aria-labelledby="audit-subject-heading">
+    <details>
+        <summary id="audit-subject-heading">Subject breakdown (<?= count((array) ($summary['subject_breakdown'] ?? [])) ?> board and subject pairs)</summary>
+        <p>Counts are derived from the current inventory and persisted findings. Subject links open the matching findings list.</p>
+        <div class="audit-table-wrap"><table class="audit-table"><thead><tr><th scope="col">Board</th><th scope="col">Subject</th><th scope="col">Questions</th><th scope="col">Audited</th><th scope="col">Affected</th><th scope="col">Open findings</th><th scope="col">Finding classes</th></tr></thead><tbody>
+            <?php foreach ((array) ($summary['subject_breakdown'] ?? []) as $subject): $subjectUrl = '/question-audit?' . http_build_query(['board' => (string) ($subject['board_id'] ?? ''), 'subject' => (string) ($subject['subject_id'] ?? '')]) . '#findings'; $classes = (array) ($subject['finding_classifications'] ?? []); ?>
+                <tr><td><?= $escape($subject['board_id'] ?? '') ?></td><td><a href="<?= $escape($subjectUrl) ?>"><?= $escape($subject['subject_id'] ?? '') ?></a></td><td><?= (int) ($subject['total'] ?? 0) ?></td><td><?= (int) ($subject['audited'] ?? 0) ?></td><td><?= (int) ($subject['unique_affected'] ?? 0) ?></td><td><?= (int) ($subject['open_findings'] ?? 0) ?></td><td><small>Confirmed <?= (int) ($classes['AUTOMATED_CONFIRMED_DEFECT'] ?? 0) ?> · heuristic <?= (int) ($classes['HEURISTIC_REVIEW_CUE'] ?? 0) ?> · source <?= (int) ($classes['SOURCE_VERIFICATION_REQUIRED'] ?? 0) ?> · qualified <?= (int) ($classes['QUALIFIED_REVIEW_REQUIRED'] ?? 0) ?></small></td></tr>
+            <?php endforeach; ?>
+        </tbody></table></div>
+    </details>
+</section>
+
+<?php if ($questionList !== null): ?>
+<section id="question-inventory" class="card audit-question-list" aria-labelledby="question-inventory-heading">
+    <div class="audit-section-heading"><div><h2 id="question-inventory-heading">Question inventory review list</h2><p><?= number_format((int) ($questionList['total'] ?? 0)) ?> matching questions · page <?= (int) ($questionList['page'] ?? 1) ?> of <?= (int) ($questionList['pages'] ?? 1) ?></p></div><a class="button button-outline" href="/question-audit#findings">Return to findings</a></div>
+    <form class="audit-filter-form" method="get" action="/question-audit#question-inventory">
+        <input type="hidden" name="question_list" value="1">
+        <label>Verification state<select name="verification_state"><option value="">All states</option><?php foreach (['AUTOMATED_CONFIRMED_DEFECT','HEURISTIC_REVIEW_CUE','SOURCE_VERIFICATION_REQUIRED','QUALIFIED_REVIEW_REQUIRED','HUMAN_VERIFIED','NO_AUTOMATED_FINDING','NOT_AUDITED','STALE'] as $value): ?><option value="<?= $value ?>"<?= ($questionFilters['verification_state'] ?? '') === $value ? ' selected' : '' ?>><?= $escape($value) ?></option><?php endforeach; ?></select></label>
+        <label>Board<select name="question_board"><option value="">All boards</option><?php foreach ((array) ($catalog['boards'] ?? []) as $id => $label): ?><option value="<?= $escape($id) ?>"<?= ($questionFilters['board'] ?? '') === $id ? ' selected' : '' ?>><?= $escape($label) ?></option><?php endforeach; ?></select></label>
+        <label>Subject<select name="question_subject"><option value="">All subjects</option><?php foreach ((array) ($catalog['subjects'] ?? []) as $subject): ?><option value="<?= $escape($subject) ?>"<?= ($questionFilters['subject'] ?? '') === $subject ? ' selected' : '' ?>><?= $escape($subject) ?></option><?php endforeach; ?></select></label>
+        <label>Question state<select name="question_approval_state"><option value="">All states</option><?php foreach (['APPROVED','ACTIVE','DRAFT','PENDING_PROPOSAL','QUARANTINED','DISABLED','OTHER'] as $value): ?><option value="<?= $value ?>"<?= ($questionFilters['approval_state'] ?? '') === $value ? ' selected' : '' ?>><?= $value ?></option><?php endforeach; ?></select></label>
+        <label>Question ID<input type="search" name="question_id" value="<?= $escape($questionFilters['question_id'] ?? '') ?>"></label>
+        <label>Search board, subject, topic, or ID<input type="search" name="question_search" value="<?= $escape($questionFilters['search'] ?? '') ?>"></label>
+        <button class="button" type="submit">Filter questions</button>
+    </form>
+    <?php if (($questionList['items'] ?? []) === []): ?><div class="audit-empty-state"><strong>No questions match this inventory filter.</strong><p>Try a different verification state or question state.</p></div><?php else: ?>
+        <?php $questionReturn = '/question-audit?' . http_build_query($questionQuery + ['question_page' => $questionList['page'] ?? 1, 'question_per_page' => $questionList['per_page'] ?? 50]) . '#question-inventory'; ?>
+        <div class="audit-table-wrap"><table class="audit-table"><thead><tr><th scope="col">Question</th><th scope="col">Board · subject · topic</th><th scope="col">Question state</th><th scope="col">Audit state</th><th scope="col">Verification states</th><th scope="col">Findings</th></tr></thead><tbody>
+            <?php foreach ((array) $questionList['items'] as $questionRow): $questionUrl = '/question-audit/question?' . http_build_query(['id' => (string) ($questionRow['question_id'] ?? ''), 'source' => (string) ($questionRow['source'] ?? 'CANONICAL'), 'key' => (string) ($questionRow['question_key'] ?? ''), 'return' => $questionReturn]); ?>
+                <tr><td><a class="audit-question-link" href="<?= $escape($questionUrl) ?>">#<?= $escape($questionRow['question_id'] ?? '') ?></a><small><?= $escape($questionRow['source'] ?? '') ?><?php if (($questionRow['source'] ?? '') === 'PENDING_PROPOSAL'): ?> · <?= $escape($questionRow['workflow_state'] ?? '') ?> · revision <?= (int) ($questionRow['proposal_revision_count'] ?? 0) ?><?php endif; ?></small></td><td><?= $escape($questionRow['board_id'] ?? '') ?><small><?= $escape($questionRow['subject_id'] ?? '') ?></small><small><?= $escape($questionRow['topic_id'] ?? '') ?></small></td><td><?= $escape($questionRow['approval_state'] ?? '') ?></td><td><?= $escape($questionRow['audit_status'] ?? '') ?></td><td><?= $escape(implode(', ', (array) ($questionRow['verification_states'] ?? []))) ?></td><td><?= (int) ($questionRow['finding_count'] ?? 0) ?></td></tr>
+            <?php endforeach; ?>
+        </tbody></table></div>
+        <nav class="audit-pagination" aria-label="Question inventory pages"><span><?= count($questionList['items']) ?> shown of <?= (int) $questionList['total'] ?></span><div><?php if ((int) $questionList['page'] > 1): ?><a class="button button-outline" rel="prev" href="<?= $escape($questionPageUrl((int) $questionList['page'] - 1)) ?>">Previous</a><?php endif; ?><?php if ((int) $questionList['page'] < (int) $questionList['pages']): ?><a class="button button-outline" rel="next" href="<?= $escape($questionPageUrl((int) $questionList['page'] + 1)) ?>">Next</a><?php endif; ?></div></nav>
+    <?php endif; ?>
+</section>
+<?php endif; ?>
 
 <section class="card audit-execution" aria-labelledby="audit-run-heading">
     <div class="audit-section-heading"><div><h2 id="audit-run-heading">Run or resume an audit</h2><p>Each request processes at most <?= (int) \App\Services\Question\QuestionAuditService::BATCH_SIZE ?> questions and saves a checkpoint.</p></div><span>JSON and SQLite storage supported</span></div>
@@ -100,8 +159,8 @@ $returnUrl = '/question-audit?' . http_build_query(array_filter($filters + ['pag
         <label>Finding status<select name="status"><option value="">All</option><?php foreach (['OPEN','REOPENED','STALE','RESOLVED','DISMISSED'] as $value): ?><option value="<?= $value ?>"<?= ($filters['status'] ?? '') === $value ? ' selected' : '' ?>><?= $value ?></option><?php endforeach; ?></select></label>
         <label>Review status<input type="search" name="review_status" value="<?= $escape($filters['review_status'] ?? '') ?>" placeholder="NOT_REVIEWED"></label>
         <label>Review category<select name="review_category"><option value="">All review categories</option><?php foreach (\App\Services\Question\QuestionAuditService::categories() as $value): ?><option value="<?= $escape($value) ?>"<?= ($filters['review_category'] ?? '') === $value ? ' selected' : '' ?>><?= $escape(str_replace('_', ' ', $value)) ?></option><?php endforeach; ?></select></label>
-        <label>Source status<input type="search" name="source_status" value="<?= $escape($filters['source_status'] ?? '') ?>" placeholder="SOURCE_VERIFICATION_REQUIRED"></label>
-        <label>Question state<select name="approval_state"><option value="">All states</option><?php foreach (['APPROVED','DRAFT','ACTIVE','PENDING_PROPOSAL','QUARANTINED','OTHER'] as $value): ?><option value="<?= $value ?>"<?= ($filters['approval_state'] ?? '') === $value ? ' selected' : '' ?>><?= $value ?></option><?php endforeach; ?></select></label>
+        <label>Verification classification<select name="classification"><option value="">All classifications</option><?php foreach (['AUTOMATED_CONFIRMED_DEFECT','HEURISTIC_REVIEW_CUE','SOURCE_VERIFICATION_REQUIRED','QUALIFIED_REVIEW_REQUIRED'] as $value): ?><option value="<?= $value ?>"<?= ($filters['classification'] ?? '') === $value ? ' selected' : '' ?>><?= $escape($value) ?></option><?php endforeach; ?></select></label>
+        <label>Question state<select name="approval_state"><option value="">All states</option><?php foreach (['APPROVED','DRAFT','ACTIVE','PENDING_PROPOSAL','QUARANTINED','DISABLED','OTHER'] as $value): ?><option value="<?= $value ?>"<?= ($filters['approval_state'] ?? '') === $value ? ' selected' : '' ?>><?= $value ?></option><?php endforeach; ?></select></label>
         <label>Duplicate group<input type="search" name="duplicate_group" value="<?= $escape($filters['duplicate_group'] ?? '') ?>"></label>
         <label>Assigned reviewer<input type="search" name="assigned_reviewer" value="<?= $escape($filters['assigned_reviewer'] ?? '') ?>"></label>
         <label>Detected from<input type="date" name="date_from" value="<?= $escape($filters['date_from'] ?? '') ?>"></label>

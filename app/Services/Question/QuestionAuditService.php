@@ -16,7 +16,7 @@ use RuntimeException;
  */
 final class QuestionAuditService
 {
-    public const RULE_VERSION = '1.0.1';
+    public const RULE_VERSION = '1.1.0';
     public const PAGE_SIZE = 25;
     public const MAX_PAGE_SIZE = 100;
     public const BATCH_SIZE = 100;
@@ -35,6 +35,49 @@ final class QuestionAuditService
         'STRUCTURAL_INTEGRITY', 'QUESTION_QUALITY', 'ANSWER_EXPLANATION',
         'DUPLICATE_SIMILARITY', 'ACADEMIC_SCOPE', 'SOURCE_EVIDENCE',
         'COVERAGE_OBSERVATION',
+    ];
+    private const RULE_GROUPS = [
+        ['category' => 'STRUCTURAL_INTEGRITY', 'detection_type' => 'DETERMINISTIC', 'classification' => 'AUTOMATED_CONFIRMED_DEFECT', 'codes' => [
+            'MISSING_QUESTION_ID', 'DUPLICATE_QUESTION_ID', 'MISSING_QUESTION_TEXT', 'MISSING_DIFFICULTY_METADATA',
+            'INVALID_DIFFICULTY_METADATA', 'MISSING_CHOICES', 'EMPTY_CHOICE', 'DUPLICATE_ANSWER_CHOICES',
+            'DUPLICATE_CHOICE_IDS', 'INVALID_ANSWER_KEY', 'MULTIPLE_CORRECT_MARKERS', 'INVALID_QUESTION_TYPE',
+            'MISSING_REQUIRED_VISUAL', 'MALFORMED_MATH_NOTATION', 'MISSING_CALCULATION_METADATA',
+        ]],
+        ['category' => 'ACADEMIC_SCOPE', 'detection_type' => 'DETERMINISTIC', 'classification' => 'AUTOMATED_CONFIRMED_DEFECT', 'codes' => [
+            'INVALID_BOARD_MAPPING', 'MISSING_SUBJECT_MAPPING',
+        ]],
+        ['category' => 'QUESTION_QUALITY', 'detection_type' => 'HEURISTIC', 'classification' => 'HEURISTIC_REVIEW_CUE', 'codes' => [
+            'POSSIBLE_ANSWER_LEAKAGE', 'INCOMPLETE_STEM_REVIEW', 'AMBIGUOUS_WORDING_CUE',
+            'CONTRADICTORY_WORDING_CUE', 'REPEATED_STEM_PHRASE_CUE', 'NEGATIVE_WORDING_REVIEW', 'POSSIBLY_INCOMPLETE_CONTEXT',
+            'DISTRACTOR_LENGTH_OUTLIER', 'EDITORIAL_TEXT_CONCERN',
+        ]],
+        ['category' => 'ANSWER_EXPLANATION', 'detection_type' => 'HEURISTIC', 'classification' => 'HEURISTIC_REVIEW_CUE', 'codes' => [
+            'ANSWER_EXPLANATION_CONFLICT_CUE', 'EXPLANATION_CONTRADICTION_REVIEW', 'EXPLANATION_REPEATS_ANSWER',
+            'INCONSISTENT_UNITS_REVIEW', 'NUMERIC_EXPLANATION_MISMATCH_CUE',
+        ]],
+        ['category' => 'ANSWER_EXPLANATION', 'detection_type' => 'DETERMINISTIC', 'classification' => 'AUTOMATED_CONFIRMED_DEFECT', 'codes' => [
+            'MISSING_EXPLANATION', 'NUMERICAL_FORMULA_METADATA_MISMATCH',
+        ]],
+        ['category' => 'DUPLICATE_SIMILARITY', 'detection_type' => 'HEURISTIC', 'classification' => 'HEURISTIC_REVIEW_CUE', 'codes' => [
+            'EXACT_DUPLICATE', 'REORDERED_CHOICE_DUPLICATE', 'NEAR_DUPLICATE_STEM', 'REPEATED_EXPLANATION',
+        ]],
+        ['category' => 'DUPLICATE_SIMILARITY', 'detection_type' => 'DETERMINISTIC_COMPARISON', 'classification' => 'QUALIFIED_REVIEW_REQUIRED', 'codes' => [
+            'CONFLICTING_DUPLICATE_ANSWER',
+        ]],
+        ['category' => 'ACADEMIC_SCOPE', 'detection_type' => 'QUALIFIED_REVIEW', 'classification' => 'QUALIFIED_REVIEW_REQUIRED', 'codes' => [
+            'SUBJECT_MAPPING_REVIEW', 'MISSING_TOPIC_MAPPING', 'TOPIC_MAPPING_REVIEW',
+            'QUALIFIED_CONTENT_REVIEW', 'ARCH_REE_SCOPE_REVIEW', 'QUESTION_1610_REVIEW',
+        ]],
+        ['category' => 'COVERAGE_OBSERVATION', 'detection_type' => 'QUALIFIED_REVIEW', 'classification' => 'QUALIFIED_REVIEW_REQUIRED', 'codes' => [
+            'THIN_STUDY_CONTENT_COVERAGE',
+        ]],
+        ['category' => 'ANSWER_EXPLANATION', 'detection_type' => 'QUALIFIED_REVIEW', 'classification' => 'QUALIFIED_REVIEW_REQUIRED', 'codes' => [
+            'NUMERICAL_ANSWER_METADATA_DISAGREEMENT',
+        ]],
+        ['category' => 'SOURCE_EVIDENCE', 'detection_type' => 'SOURCE_VERIFICATION', 'classification' => 'SOURCE_VERIFICATION_REQUIRED', 'codes' => [
+            'CURRENT_SOURCE_REQUIRED', 'CURRENT_SOURCE_CURRENTNESS_REVIEW_REQUIRED', 'BROKEN_SOURCE_REFERENCE',
+            'SOURCE_EDITION_OR_DATE_MISSING', 'SOURCE_URL_FORMAT_INVALID', 'MISSING_SOURCE_REFERENCE', 'SOURCE_CLAIM_REVIEW_REQUIRED',
+        ]],
     ];
     private StorageInterface $storage;
     private string $storagePath;
@@ -55,6 +98,23 @@ final class QuestionAuditService
     /** @return list<string> */
     public static function categories(): array { return self::CATEGORIES; }
 
+    /** @return list<array{code:string,category:string,detection_type:string,classification:string}> */
+    public static function ruleRegistry(): array
+    {
+        $rules = [];
+        foreach (self::RULE_GROUPS as $group) {
+            foreach ($group['codes'] as $code) {
+                $rules[] = [
+                    'code' => $code,
+                    'category' => $group['category'],
+                    'detection_type' => $group['detection_type'],
+                    'classification' => $group['classification'],
+                ];
+            }
+        }
+        return $rules;
+    }
+
     /** @return array<string,mixed> */
     public function summary(): array
     {
@@ -62,19 +122,25 @@ final class QuestionAuditService
         $records = $this->indexById($this->storage->all(self::RECORDS));
         $findings = $this->allFindings();
         $run = $this->currentRun();
-        $states = ['APPROVED' => 0, 'DRAFT' => 0, 'PENDING_PROPOSAL' => 0, 'QUARANTINED' => 0, 'OTHER' => 0];
+        $states = ['APPROVED' => 0, 'ACTIVE' => 0, 'DRAFT' => 0, 'PENDING_PROPOSAL' => 0, 'QUARANTINED' => 0, 'DISABLED' => 0, 'OTHER' => 0];
         $boards = [];
         foreach (self::BOARD_LABELS as $id => $label) {
-            $boards[$id] = ['id' => $id, 'label' => $label, 'total' => 0, 'audited' => 0, 'findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => []];
+            $boards[$id] = ['id' => $id, 'label' => $label, 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => [], 'classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
         }
-        $audited = $confirmedQuestions = $humanReview = $sourceReview = $noAutomated = $stale = $humanVerified = 0;
+        $subjects = [];
+        $audited = $confirmedQuestions = $humanReview = $sourceReview = $noAutomated = $stale = $humanVerified = $heuristicQuestions = 0;
+        $questionVerificationCounts = array_fill_keys(['AUTOMATED_CONFIRMED_DEFECT', 'HEURISTIC_REVIEW_CUE', 'SOURCE_VERIFICATION_REQUIRED', 'QUALIFIED_REVIEW_REQUIRED', 'HUMAN_VERIFIED', 'NO_AUTOMATED_FINDING'], 0);
         foreach ($inventory['items'] as $item) {
             $state = (string) $item['approval_state'];
             $states[$state] = ($states[$state] ?? 0) + 1;
             $board = (string) $item['board_id'];
-            if (!isset($boards[$board])) $boards[$board] = ['id' => $board, 'label' => strtoupper($board ?: 'UNKNOWN'), 'total' => 0, 'audited' => 0, 'findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => []];
+            if (!isset($boards[$board])) $boards[$board] = ['id' => $board, 'label' => strtoupper($board ?: 'UNKNOWN'), 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => [], 'classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
             $boards[$board]['total']++;
             $boards[$board]['states'][$state] = ($boards[$board]['states'][$state] ?? 0) + 1;
+            $subject = (string) ($item['subject_id'] ?: 'UNKNOWN');
+            $subjectKey = $board . "\0" . $subject;
+            $subjects[$subjectKey] ??= ['board_id' => $board, 'subject_id' => $subject, 'total' => 0, 'audited' => 0, 'open_findings' => 0, 'unique_affected' => 0, 'questions_confirmed_defect' => 0, 'questions_heuristic_cue' => 0, 'questions_source_verification' => 0, 'questions_qualified_review' => 0, 'questions_human_verified' => 0, 'questions_no_automated_finding' => 0, 'finding_classifications' => [], 'severity_counts' => [], 'category_counts' => []];
+            $subjects[$subjectKey]['total']++;
             $recordId = (string) $item['audit_record_id'];
             $record = $records[$recordId] ?? null;
             if (!is_array($record)) continue;
@@ -86,22 +152,29 @@ final class QuestionAuditService
             }
             $audited++;
             $boards[$board]['audited']++;
+            $subjects[$subjectKey]['audited']++;
             if (($record['academic_verification_status'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED') {
                 $humanReview++;
                 $boards[$board]['human_review']++;
+                $subjects[$subjectKey]['questions_qualified_review']++;
             }
             if (($record['source_verification_status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED') {
                 $sourceReview++;
                 $boards[$board]['source_review']++;
+                $subjects[$subjectKey]['questions_source_verification']++;
             }
-            if (!empty($record['human_verified'])) $humanVerified++;
-            if (empty($record['automated_findings'])) $noAutomated++;
-            if (!empty($record['confirmed_defect'])) $confirmedQuestions++;
+            if (!empty($record['human_verified'])) { $humanVerified++; $questionVerificationCounts['HUMAN_VERIFIED']++; $subjects[$subjectKey]['questions_human_verified']++; }
+            if (empty($record['automated_findings'])) { $noAutomated++; $questionVerificationCounts['NO_AUTOMATED_FINDING']++; $subjects[$subjectKey]['questions_no_automated_finding']++; }
+            if (!empty($record['confirmed_defect'])) { $confirmedQuestions++; $questionVerificationCounts['AUTOMATED_CONFIRMED_DEFECT']++; $subjects[$subjectKey]['questions_confirmed_defect']++; }
+            if (!empty($record['quality_cue'])) { $heuristicQuestions++; $questionVerificationCounts['HEURISTIC_REVIEW_CUE']++; $subjects[$subjectKey]['questions_heuristic_cue']++; }
+            if (($record['source_verification_status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED') $questionVerificationCounts['SOURCE_VERIFICATION_REQUIRED']++;
+            if (($record['academic_verification_status'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED') $questionVerificationCounts['QUALIFIED_REVIEW_REQUIRED']++;
         }
         $bySeverity = array_fill_keys(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFORMATIONAL'], 0);
         $byCategory = [];
         $statusCounts = ['OPEN' => 0, 'RESOLVED' => 0, 'DISMISSED' => 0, 'REOPENED' => 0, 'STALE' => 0];
-        $sourceRequiredFindings = $qualifiedReviewFindings = 0;
+        $findingClassificationCounts = array_fill_keys(['AUTOMATED_CONFIRMED_DEFECT', 'HEURISTIC_REVIEW_CUE', 'SOURCE_VERIFICATION_REQUIRED', 'QUALIFIED_REVIEW_REQUIRED'], 0);
+        $affectedQuestions = [];
         foreach ($findings as $finding) {
             if (!is_array($finding)) continue;
             $severity = strtoupper((string) ($finding['severity'] ?? 'INFORMATIONAL'));
@@ -110,42 +183,82 @@ final class QuestionAuditService
             $byCategory[$category] = ($byCategory[$category] ?? 0) + 1;
             $status = strtoupper((string) ($finding['status'] ?? 'OPEN'));
             $statusCounts[$status] = ($statusCounts[$status] ?? 0) + 1;
-            if (($finding['classification'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED') $sourceRequiredFindings++;
-            if (($finding['classification'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED') $qualifiedReviewFindings++;
+            $classification = (string) ($finding['classification'] ?? '');
+            if (isset($findingClassificationCounts[$classification])) $findingClassificationCounts[$classification]++;
             $board = (string) ($finding['board_id'] ?? '');
+            $subject = (string) (($finding['subject_id'] ?? '') ?: 'UNKNOWN');
+            $questionKey = (string) ($finding['question_key'] ?? '');
+            if ($questionKey !== '') {
+                $affectedQuestions[$questionKey] = true;
+                if (isset($boards[$board])) $boards[$board]['affected_keys'][$questionKey] = true;
+                $subjectKey = $board . "\0" . $subject;
+                if (isset($subjects[$subjectKey])) {
+                    $subjects[$subjectKey]['affected_keys'][$questionKey] = true;
+                    $subjects[$subjectKey]['finding_classifications'][$classification] = ($subjects[$subjectKey]['finding_classifications'][$classification] ?? 0) + 1;
+                }
+            }
+            $boards[$board]['total_findings'] = ($boards[$board]['total_findings'] ?? 0) + 1;
+            $boards[$board]['classifications'][$classification] = ($boards[$board]['classifications'][$classification] ?? 0) + 1;
+            $boards[$board]['severity_counts'][$severity] = ($boards[$board]['severity_counts'][$severity] ?? 0) + 1;
+            $boards[$board]['category_counts'][$category] = ($boards[$board]['category_counts'][$category] ?? 0) + 1;
+            $subjectKey = $board . "\0" . $subject;
+            if (isset($subjects[$subjectKey])) {
+                $subjects[$subjectKey]['severity_counts'][$severity] = ($subjects[$subjectKey]['severity_counts'][$severity] ?? 0) + 1;
+                $subjects[$subjectKey]['category_counts'][$category] = ($subjects[$subjectKey]['category_counts'][$category] ?? 0) + 1;
+            }
             if ($status === 'OPEN' || $status === 'REOPENED') {
                 if (isset($boards[$board])) $boards[$board]['findings']++;
+                $subjectKey = $board . "\0" . $subject;
+                if (isset($subjects[$subjectKey])) $subjects[$subjectKey]['open_findings']++;
             }
         }
         ksort($byCategory, SORT_STRING);
+        foreach ($boards as &$boardSummary) {
+            $boardSummary['unique_affected'] = count($boardSummary['affected_keys']);
+            unset($boardSummary['affected_keys']);
+        }
+        unset($boardSummary);
+        foreach ($subjects as &$subjectSummary) {
+            $subjectSummary['unique_affected'] = count((array) ($subjectSummary['affected_keys'] ?? []));
+            unset($subjectSummary['affected_keys']);
+        }
+        unset($subjectSummary);
+        usort($subjects, static fn(array $a, array $b): int => [$a['board_id'], $a['subject_id']] <=> [$b['board_id'], $b['subject_id']]);
         return [
             'total_questions' => count($inventory['items']),
             'canonical_questions' => $inventory['canonical_count'],
             'pending_proposals' => $inventory['proposal_count'],
+            'total_proposal_revisions' => $inventory['proposal_revision_count'],
+            'total_auditable_records' => count($inventory['items']),
             'audited_questions' => $audited,
             'coverage_percent' => $inventory['error'] !== '' ? 0.0 : ($inventory['items'] === [] ? 100.0 : round(100 * $audited / count($inventory['items']), 2)),
             'stale_questions' => $stale,
             'questions_with_confirmed_defects' => $confirmedQuestions,
             'questions_requiring_human_review' => $humanReview,
             'questions_requiring_source_verification' => $sourceReview,
+            'questions_with_heuristic_cues' => $heuristicQuestions,
             'questions_without_automated_findings' => $noAutomated,
             'pending_correction_proposals' => $this->pendingCorrectionCount(),
             'pending_academic_proposals' => $this->pendingAcademicProposalCount(),
             'resolved_findings' => $statusCounts['RESOLVED'],
             'reopened_findings' => $statusCounts['REOPENED'],
             'total_findings' => count($findings),
+            'unique_affected_questions' => count($affectedQuestions),
             'severity_counts' => $bySeverity,
             'category_counts' => $byCategory,
             'finding_status_counts' => $statusCounts,
-            'source_verification_findings' => $sourceRequiredFindings,
-            'qualified_review_findings' => $qualifiedReviewFindings,
+            'finding_classification_counts' => $findingClassificationCounts,
+            'question_verification_counts' => $questionVerificationCounts,
             'human_verified_questions' => $humanVerified,
             'question_states' => $states,
             'subject_counts' => $this->subjectCounts($inventory['items']),
+            'subject_breakdown' => array_values($subjects),
+            'proposal_workflow_states' => $inventory['proposal_workflow_states'],
             'boards' => array_values($boards),
             'active_run' => is_array($run) && in_array(($run['status'] ?? ''), ['RUNNING', 'CANCELLED'], true) ? $this->runProgress($run) : null,
             'last_successful_audit' => $this->lastSuccessfulAudit($run),
             'audit_version' => self::RULE_VERSION,
+            'audit_rule_count' => count(self::ruleRegistry()),
             'audit_storage_bytes' => $this->auditStorageBytes(),
             'inventory_fingerprint' => $inventory['inventory_fingerprint'],
             'inventory_error' => $inventory['error'],
@@ -426,7 +539,7 @@ final class QuestionAuditService
         $sort = strtoupper($this->text($input['sort'] ?? 'PRIORITY', 24));
         if (!in_array($sort, ['PRIORITY', 'AGE', 'BOARD', 'SUBJECT', 'SEVERITY'], true)) $sort = 'PRIORITY';
         $filters = [];
-        foreach (['board', 'subject', 'topic', 'question_id', 'severity', 'category', 'status', 'review_status', 'review_category', 'source_status', 'approval_state', 'duplicate_group', 'assigned_reviewer', 'date_from', 'date_to', 'search'] as $key) $filters[$key] = $this->text($input[$key] ?? '', $key === 'search' ? 140 : 120);
+        foreach (['board', 'subject', 'topic', 'question_id', 'severity', 'category', 'status', 'review_status', 'review_category', 'source_status', 'classification', 'approval_state', 'duplicate_group', 'assigned_reviewer', 'date_from', 'date_to', 'search'] as $key) $filters[$key] = $this->text($input[$key] ?? '', $key === 'search' ? 140 : 120);
         $rows = [];
         $reviews = $this->indexById($this->storage->all(self::REVIEWS));
         foreach ($this->allFindings() as $finding) {
@@ -453,6 +566,63 @@ final class QuestionAuditService
         return ['items' => array_slice($rows, ($page - 1) * $perPage, $perPage), 'total' => $total, 'page' => $page, 'pages' => $pages, 'per_page' => $perPage, 'filters' => $filters, 'sort' => $sort];
     }
 
+    /** @return array<string,mixed> */
+    public function questionsPage(array $input = []): array
+    {
+        $page = max(1, (int) (filter_var($input['question_page'] ?? 1, FILTER_VALIDATE_INT) ?: 1));
+        $perPage = max(10, min(self::MAX_PAGE_SIZE, (int) (filter_var($input['question_per_page'] ?? 50, FILTER_VALIDATE_INT) ?: 50)));
+        $verificationState = strtoupper($this->text($input['verification_state'] ?? '', 80));
+        $allowedStates = ['AUTOMATED_CONFIRMED_DEFECT', 'HEURISTIC_REVIEW_CUE', 'SOURCE_VERIFICATION_REQUIRED', 'QUALIFIED_REVIEW_REQUIRED', 'HUMAN_VERIFIED', 'NO_AUTOMATED_FINDING', 'NOT_AUDITED', 'STALE'];
+        if (!in_array($verificationState, $allowedStates, true)) $verificationState = '';
+        $filters = [
+            'board' => $this->text($input['question_board'] ?? '', 100),
+            'subject' => $this->text($input['question_subject'] ?? '', 120),
+            'approval_state' => $this->text($input['question_approval_state'] ?? '', 60),
+            'question_id' => $this->text($input['question_id'] ?? '', 100),
+            'search' => $this->text($input['question_search'] ?? '', 140),
+            'verification_state' => $verificationState,
+        ];
+        $inventory = $this->inventory();
+        $records = $this->indexById($this->storage->all(self::RECORDS));
+        $rows = [];
+        foreach ($inventory['items'] as $item) {
+            if ($filters['board'] !== '' && strcasecmp((string) $item['board_id'], $filters['board']) !== 0) continue;
+            if ($filters['subject'] !== '' && strcasecmp((string) $item['subject_id'], $filters['subject']) !== 0) continue;
+            if ($filters['approval_state'] !== '' && strcasecmp((string) $item['approval_state'], $filters['approval_state']) !== 0) continue;
+            if ($filters['question_id'] !== '' && strcasecmp((string) $item['question_id'], $filters['question_id']) !== 0) continue;
+            if ($filters['search'] !== '' && mb_stripos(mb_strtolower(implode(' ', [(string) $item['question_id'], (string) $item['board_id'], (string) $item['subject_id'], (string) $item['topic_id']])), mb_strtolower($filters['search'])) === false) continue;
+            $record = $records[(string) $item['audit_record_id']] ?? null;
+            $current = is_array($record) && ($record['audit_status'] ?? '') === 'CURRENT'
+                && ($record['audit_version'] ?? '') === self::RULE_VERSION
+                && ($record['content_fingerprint'] ?? '') === $item['content_fingerprint'];
+            $states = [];
+            if (!$current) $states[] = is_array($record) ? 'STALE' : 'NOT_AUDITED';
+            else {
+                if (!empty($record['confirmed_defect'])) $states[] = 'AUTOMATED_CONFIRMED_DEFECT';
+                if (!empty($record['quality_cue'])) $states[] = 'HEURISTIC_REVIEW_CUE';
+                if (($record['source_verification_status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED') $states[] = 'SOURCE_VERIFICATION_REQUIRED';
+                if (($record['academic_verification_status'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED') $states[] = 'QUALIFIED_REVIEW_REQUIRED';
+                if (!empty($record['human_verified'])) $states[] = 'HUMAN_VERIFIED';
+                if (empty($record['automated_findings'])) $states[] = 'NO_AUTOMATED_FINDING';
+            }
+            if ($filters['verification_state'] !== '' && !in_array($filters['verification_state'], $states, true)) continue;
+            $rows[] = [
+                'question_id' => (string) $item['question_id'], 'question_key' => (string) $item['question_key'],
+                'source' => (string) $item['source'], 'board_id' => (string) $item['board_id'],
+                'subject_id' => (string) $item['subject_id'], 'topic_id' => (string) $item['topic_id'],
+                'approval_state' => (string) $item['approval_state'], 'workflow_state' => (string) ($item['workflow_state'] ?? ''),
+                'proposal_revision_count' => (int) ($item['proposal_revision_count'] ?? 0),
+                'audit_status' => $current ? 'CURRENT' : (is_array($record) ? 'STALE' : 'NOT_AUDITED'),
+                'verification_states' => $states, 'finding_count' => count((array) ($record['finding_ids'] ?? [])),
+            ];
+        }
+        usort($rows, static fn(array $a, array $b): int => [$a['board_id'], $a['subject_id'], $a['question_id'], $a['source']] <=> [$b['board_id'], $b['subject_id'], $b['question_id'], $b['source']]);
+        $total = count($rows);
+        $pages = max(1, (int) ceil($total / $perPage));
+        $page = min($page, $pages);
+        return ['items' => array_slice($rows, ($page - 1) * $perPage, $perPage), 'total' => $total, 'page' => $page, 'pages' => $pages, 'per_page' => $perPage, 'filters' => $filters];
+    }
+
     /** @return array{boards:array<string,string>,subjects:list<string>,topics:list<string>} */
     public function catalog(): array
     {
@@ -476,7 +646,7 @@ final class QuestionAuditService
     {
         $wanted = array_fill_keys(array_slice(array_values(array_unique(array_map('strval', $ids))), 0, 500), true);
         $filters = [];
-        foreach (['board', 'subject', 'topic', 'question_id', 'severity', 'category', 'status', 'review_status', 'review_category', 'source_status', 'approval_state', 'duplicate_group', 'assigned_reviewer', 'date_from', 'date_to', 'search'] as $key) $filters[$key] = $this->text($input[$key] ?? '', $key === 'search' ? 140 : 120);
+        foreach (['board', 'subject', 'topic', 'question_id', 'severity', 'category', 'status', 'review_status', 'review_category', 'source_status', 'classification', 'approval_state', 'duplicate_group', 'assigned_reviewer', 'date_from', 'date_to', 'search'] as $key) $filters[$key] = $this->text($input[$key] ?? '', $key === 'search' ? 140 : 120);
         $reviews = $this->indexById($this->storage->all(self::REVIEWS));
         $proposalStatus = $this->proposalStatusesByQuestion();
         $rows = [];
@@ -789,11 +959,18 @@ final class QuestionAuditService
         if (count(array_filter($choiceTexts, static fn(string $text): bool => $text === '')) > 0) $add('EMPTY_CHOICE', 'STRUCTURAL_INTEGRITY', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'A choice is empty', 'At least one choice has no text.', 'An empty option is not a usable response.', true);
         $nonEmptyChoices = array_values(array_filter($choiceTexts, static fn(string $text): bool => $text !== ''));
         if (count($nonEmptyChoices) !== count(array_unique($nonEmptyChoices))) $add('DUPLICATE_ANSWER_CHOICES', 'STRUCTURAL_INTEGRITY', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'Duplicate answer choices', 'Two or more answer choices normalize to identical text.', 'Duplicate options can create ambiguous scoring.', true);
+        $choiceIds = array_map(static fn(array $choice): string => self::normalizeText((string) ($choice['id'] ?? '')), $choices);
+        $nonEmptyChoiceIds = array_values(array_filter($choiceIds, static fn(string $id): bool => $id !== ''));
+        if (count($nonEmptyChoiceIds) !== count(array_unique($nonEmptyChoiceIds))) $add('DUPLICATE_CHOICE_IDS', 'STRUCTURAL_INTEGRITY', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'Answer choice IDs are duplicated', 'Two or more answer choices use the same normalized option ID.', 'Choice IDs must be unique so answer keys resolve to one option.', true);
         $answer = trim((string) $q['answer']);
+        $keyedIndex = $this->answerChoiceIndex($answer, $choices);
         $correctOptions = array_values(array_filter($choices, static fn(array $choice): bool => $choice['correct'] === true || $choice['correct'] === 1 || $choice['correct'] === 'true'));
         if ($answer === '' && $correctOptions === []) $add('INVALID_ANSWER_KEY', 'STRUCTURAL_INTEGRITY', 'CRITICAL', 'AUTOMATED_CONFIRMED_DEFECT', 'Answer key is missing', 'No answer value or correct-option marker is present.', 'The question cannot be scored consistently.', true);
         elseif ($answer !== '' && ($choices === [] || !$this->answerResolves($answer, $choices)) && $correctOptions === []) $add('INVALID_ANSWER_KEY', 'STRUCTURAL_INTEGRITY', 'CRITICAL', 'AUTOMATED_CONFIRMED_DEFECT', 'Answer key does not resolve to a choice', 'Stored answer: ' . $this->clip($answer, 100), 'The answer key must identify one of the stored choices.', true);
         if (count($correctOptions) > 1) $add('MULTIPLE_CORRECT_MARKERS', 'STRUCTURAL_INTEGRITY', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'Multiple choices are marked correct', count($correctOptions) . ' options are marked correct.', 'The current single-answer question type supports one answer.', true);
+        $normalizedAnswer = $keyedIndex !== null
+            ? self::normalizeText((string) ($choices[$keyedIndex]['text'] ?? ''))
+            : (count($correctOptions) === 1 ? self::normalizeText((string) ($correctOptions[0]['text'] ?? '')) : self::normalizeText($answer));
         $types = ['multiple_choice', 'multiple-choice', 'mcq', 'true_false', 'true-false', 'boolean'];
         if (!in_array((string) $q['type'], $types, true)) $add('INVALID_QUESTION_TYPE', 'STRUCTURAL_INTEGRITY', 'MEDIUM', 'AUTOMATED_CONFIRMED_DEFECT', 'Question type is not recognized', 'Stored type: ' . $this->clip((string) $q['type'], 60), 'The audit recognizes only currently supported multiple choice and true/false forms.', true);
         if (!isset(self::BOARD_LABELS[$q['board_id']])) $add('INVALID_BOARD_MAPPING', 'ACADEMIC_SCOPE', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'Board mapping is not recognized', 'Stored board: ' . $this->clip((string) $q['board_id'], 80), 'Board ID is not one of the ten registered BoardPrep examination codes.', true);
@@ -804,8 +981,10 @@ final class QuestionAuditService
         $explanation = trim((string) $q['explanation']);
         if ($explanation === '') $add('MISSING_EXPLANATION', 'ANSWER_EXPLANATION', 'MEDIUM', 'AUTOMATED_CONFIRMED_DEFECT', 'Explanation is missing', 'Explanation text is empty.', 'Learners and reviewers need an explanation to inspect the reasoning.', true);
         elseif ($answer !== '' && self::normalizeText($explanation) === self::normalizeText($answer)) $add('EXPLANATION_REPEATS_ANSWER', 'ANSWER_EXPLANATION', 'LOW', 'HEURISTIC_REVIEW_CUE', 'Explanation only repeats the answer', $this->clip($explanation, 160), 'The explanation contains no additional reasoning according to normalized text comparison.');
-        if ($answer !== '' && $stem !== '' && mb_stripos($stem, $answer) !== false) $add('POSSIBLE_ANSWER_LEAKAGE', 'QUESTION_QUALITY', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Possible answer leakage in the stem', 'The stored answer text also appears in the question stem.', 'This may be intentional in some question forms; reviewer should check whether the stem reveals the response.');
-        if ($stem !== '' && preg_match('/\b(?:which|what|how|why|when|where|who|select|choose|identify|calculate|determine|find|state|explain|name)\b/i', $stem) !== 1) $add('INCOMPLETE_STEM_REVIEW', 'QUESTION_QUALITY', 'LOW', 'HEURISTIC_REVIEW_CUE', 'Question stem may not state a clear task', $this->clip($stem, 180), 'Automated wording cues did not find a common interrogative or task verb; inspect the full context before deciding.');
+        $leakPhrase = $keyedIndex !== null ? (string) ($choices[$keyedIndex]['text'] ?? '') : $answer;
+        $normalizedLeakPhrase = self::normalizeText($leakPhrase);
+        if (mb_strlen($normalizedLeakPhrase) >= 4 && $stem !== '' && preg_match('/(?<![\p{L}\p{N}])' . preg_quote($normalizedLeakPhrase, '/') . '(?![\p{L}\p{N}])/iu', self::normalizeText($stem)) === 1) $add('POSSIBLE_ANSWER_LEAKAGE', 'QUESTION_QUALITY', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Possible answer leakage in the stem', 'The full keyed option text appears as a phrase in the question stem.', 'This phrase match is only a review cue; option wording may be repeated for context and does not prove the answer is exposed.');
+        if ($stem !== '' && !str_contains($stem, '?') && preg_match('/\b(?:which|what|how|why|when|where|who|select|choose|identify|calculate|determine|find|state|explain|name|alin|ano|sino|kailan|saan|paano|bakit|piliin|tukuyin|kwentahin|kalkulahin)\b/iu', $stem) !== 1) $add('INCOMPLETE_STEM_REVIEW', 'QUESTION_QUALITY', 'LOW', 'HEURISTIC_REVIEW_CUE', 'Question stem may not state a clear task', $this->clip($stem, 180), 'Automated wording cues did not find a common interrogative, task verb, Filipino question cue, or question mark; inspect the full context before deciding.');
         if (preg_match('/\b(?:sometimes|often|usually|generally|as needed|if appropriate|somewhat|may vary)\b/i', $stem) === 1) $add('AMBIGUOUS_WORDING_CUE', 'QUESTION_QUALITY', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Wording may permit more than one interpretation', $this->clip($stem, 180), 'A broad qualifier can be appropriate in context; a reviewer should check whether the stem narrows the intended condition and answer.');
         if (preg_match('/\b(?:both|all)\s+(?:a\s+and\s+b|of the following)\b/i', $stem) === 1 && preg_match('/\b(?:neither|none)\b/i', $stem) === 1) $add('CONTRADICTORY_WORDING_CUE', 'QUESTION_QUALITY', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Potentially contradictory wording', $this->clip($stem, 180), 'A bounded phrase pattern found inclusive and exclusive wording together; a human must assess the actual meaning.');
         if ($stem !== '' && preg_match('/\b([\p{L}]{4,}(?:\s+[\p{L}]{4,}){1,4})\b[^.!?]{0,40}\b\1\b/iu', $stem) === 1) $add('REPEATED_STEM_PHRASE_CUE', 'QUESTION_QUALITY', 'LOW', 'HEURISTIC_REVIEW_CUE', 'A phrase may be unnecessarily repeated', 'A short phrase occurs more than once in the stem.', 'Repetition may be intentional for clarity; review for unnecessary duplication.');
@@ -843,7 +1022,6 @@ final class QuestionAuditService
             $distractorLengths = array_map(static fn(array $choice): int => mb_strlen((string) $choice['text']), array_filter($choices, fn(array $choice): bool => self::normalizeText((string) $choice['text']) !== self::normalizeText($answer)));
             if ($distractorLengths !== [] && max($distractorLengths) > max(20, $answerLength * 4)) $add('DISTRACTOR_LENGTH_OUTLIER', 'QUESTION_QUALITY', 'LOW', 'HEURISTIC_REVIEW_CUE', 'A distractor has a strong length difference', 'At least one non-answer choice is more than four times the answer length.', 'Review for answer-length cues and implausible distractors.');
         }
-        $keyedIndex = $this->answerChoiceIndex($answer, $choices);
         if ($keyedIndex !== null && $explanation !== '' && preg_match_all('/\b(?:option|choice|answer)\s+([A-H])\b/i', $explanation, $optionMentions) > 0) {
             $expectedLetter = chr(65 + $keyedIndex);
             $conflictingLetters = array_values(array_unique(array_filter(array_map('strtoupper', $optionMentions[1]), static fn(string $letter): bool => $letter !== $expectedLetter)));
@@ -857,6 +1035,34 @@ final class QuestionAuditService
             && abs((float) $explanationNumber[1] - (float) $answerNumber[0]) > max(0.01, abs((float) $answerNumber[0]) * 0.01)) {
             $add('NUMERIC_EXPLANATION_MISMATCH_CUE', 'ANSWER_EXPLANATION', 'MEDIUM', 'HEURISTIC_REVIEW_CUE', 'Explanation and answer contain different result values', 'Explanation result: ' . $explanationNumber[1] . '; keyed answer value: ' . $answerNumber[0], 'This bounded numeric pattern check is not a calculation proof; qualified review should recompute the result and units.');
         }
+        $calculationQuestion = $raw;
+        if (strtoupper((string) ($queueItem['source'] ?? '')) === 'PENDING_PROPOSAL' && is_array($raw['proposed_question'] ?? null)) {
+            $calculationQuestion = array_replace($calculationQuestion, $raw['proposed_question']);
+        }
+        $calculationQuestion['id'] = $q['id'];
+        $calculationQuestion['status'] = 'active';
+        $calculationQuestion['answer'] = $answer;
+        $calculationQuestion['taxonomy'] = ['board_id' => $q['board_id']];
+        $calculationContract = CalculationMetadataContract::inspect($calculationQuestion);
+        if (!$calculationContract['valid']) $add('MISSING_CALCULATION_METADATA', 'STRUCTURAL_INTEGRITY', 'HIGH', 'AUTOMATED_CONFIRMED_DEFECT', 'Required calculation metadata is missing', $calculationContract['message'], 'The question explicitly requires a calculation record but contains neither a supported payload nor a recognized family label.', true);
+        $numericAudit = NumericalAnswerConsistencyAudit::analyze([$calculationQuestion]);
+        foreach ($numericAudit['findings'] as $numericFinding) {
+            $hardDefect = ($numericFinding['class'] ?? '') === 'HARD_DEFECT';
+            $add(
+                (string) ($numericFinding['code'] ?? 'NUMERICAL_ANSWER_METADATA_DISAGREEMENT'),
+                'ANSWER_EXPLANATION',
+                'HIGH',
+                $hardDefect ? 'AUTOMATED_CONFIRMED_DEFECT' : 'QUALIFIED_REVIEW_REQUIRED',
+                $hardDefect ? 'Stored calculation metadata conflicts with a supported formula' : 'Numeric calculation and keyed answer need qualified review',
+                (string) ($numericFinding['note'] ?? 'The structured numerical audit returned a finding without detail.'),
+                $hardDefect ? 'The audit recomputed an explicitly supported formula and found a deterministic mismatch in the stored expected value.' : 'The supported formula and numeric answer differ, but the stated assumptions, units, and item context require qualified review before any correction.',
+                $hardDefect
+            );
+        }
+        $numericStatus = !$calculationContract['valid'] ? 'MISSING_REQUIRED_PAYLOAD'
+            : (($numericAudit['metrics']['structured_payloads'] ?? 0) === 0
+                ? (($calculationContract['form'] ?? '') === 'legacy_family' ? 'LEGACY_FAMILY_ONLY' : 'NOT_APPLICABLE')
+                : ((($numericAudit['metrics']['unsupported'] ?? 0) > 0 && ($numericAudit['metrics']['recomputed'] ?? 0) === 0) ? 'UNSUPPORTED_MODEL' : 'CHECKED'));
         $mathDetected = preg_match('/\d|[=+−×÷]/u', $stem) === 1 || str_contains($stem, '\\(') || str_contains($stem, '\\[');
         $checks = [
             ['check' => 'STRUCTURAL_INTEGRITY', 'status' => 'CHECKED'],
@@ -867,6 +1073,7 @@ final class QuestionAuditService
             ['check' => 'SOURCE_EVIDENCE', 'status' => 'SOURCE_VERIFICATION_REQUIRED', 'reason' => 'No source claim, source currentness, or reference reachability was externally verified by this audit.'],
             ['check' => 'MATH_NOTATION', 'status' => $mathDetected ? 'SCREENED' : 'NOT_APPLICABLE', 'reason' => $mathDetected ? '' : 'No mathematical notation or numeric expression was detected.'],
             ['check' => 'IMAGE_TABLE_REQUIREMENT', 'status' => preg_match('/\b(?:figure|diagram|image|table|chart|graph)\b/i', $stem) ? 'SCREENED' : 'NOT_APPLICABLE', 'reason' => preg_match('/\b(?:figure|diagram|image|table|chart|graph)\b/i', $stem) ? '' : 'The stem does not refer to a visual or table.'],
+            ['check' => 'NUMERICAL_CALCULATION', 'status' => $numericStatus, 'evidence' => 'Structured payloads: ' . (int) ($numericAudit['metrics']['structured_payloads'] ?? 0) . '; recomputed: ' . (int) ($numericAudit['metrics']['recomputed'] ?? 0) . '; unsupported: ' . (int) ($numericAudit['metrics']['unsupported'] ?? 0) . '.', 'reason' => $numericStatus === 'UNSUPPORTED_MODEL' ? 'The formula family is outside the deliberately bounded deterministic calculator; no mathematical conclusion was inferred.' : ($numericStatus === 'LEGACY_FAMILY_ONLY' ? 'A legacy family label exists without a recomputable structured payload.' : '')],
         ];
         $studyCoverage = $this->studyCoverage((string) $q['board_id'], (string) $q['subject_id']);
         $checks[] = ['check' => 'STUDY_CONTENT_COVERAGE', 'status' => $studyCoverage['status'], 'evidence' => $studyCoverage['evidence'], 'reason' => 'Published study materials and lessons indicate supporting-content availability only; this does not measure quality or prove adequate coverage.'];
@@ -876,7 +1083,7 @@ final class QuestionAuditService
         foreach ($this->historicalFlags((string) $q['board_id'], (string) $q['question_id']) as $flag) {
             $findings[] = $this->finding($q, $queueItem, (string) $flag['code'], 'ACADEMIC_SCOPE', 'MEDIUM', 'QUALIFIED_REVIEW_REQUIRED', (string) $flag['code'], (string) $flag['attribution'], 'This historical concern remains open until a qualified reviewer records evidence and a decision.', false);
         }
-        $exactQuestionHash = hash('sha256', self::normalizeText($stem) . "\0" . implode("\0", array_values(array_unique($choiceTexts))));
+        $exactQuestionHash = hash('sha256', self::normalizeText($stem) . "\0" . implode("\0", $choiceTexts));
         $normalizedChoiceHash = hash('sha256', self::normalizeText($stem) . "\0" . implode("\0", $this->sortStrings($choiceTexts)));
         $explanationHash = hash('sha256', self::normalizeText($explanation));
         $automatedIds = [];
@@ -893,7 +1100,7 @@ final class QuestionAuditService
             'question' => $q, 'fingerprint' => $fingerprint, 'findings' => $findings,
             'checks' => $checks, 'exact_question_hash' => $exactQuestionHash,
             'normalized_choice_hash' => $normalizedChoiceHash, 'explanation_hash' => $explanationHash,
-            'normalized_answer' => self::normalizeText($answer),
+            'normalized_answer' => $normalizedAnswer,
             'automated_finding_ids' => $automatedIds, 'confirmed_defect' => $confirmed,
             'source_required' => $sourceRequired, 'quality_cue' => $qualityCue,
         ];
@@ -1081,6 +1288,7 @@ final class QuestionAuditService
             $items = [];
             $allIds = [];
             $canonicalNormalized = [];
+            $proposalAuditRecords = [];
             foreach ($canonical as $raw) {
                 $q = self::normalizeQuestion($raw, 'CANONICAL');
                 $canonicalNormalized[] = $q;
@@ -1099,23 +1307,41 @@ final class QuestionAuditService
                 }
                 $items[] = ['source' => 'CANONICAL', 'source_index' => $index, 'question_id' => $questionId, 'question_key' => $key, 'audit_record_id' => $this->auditRecordId($key), 'board_id' => $q['board_id'], 'subject_id' => $q['subject_id'], 'topic_id' => $q['topic_id'], 'approval_state' => $q['approval_state'], 'content_fingerprint' => $this->fingerprint($raw, 'CANONICAL')];
             }
+            $proposalWorkflow = new AcademicReviewWorkflowService($this->storage, $proposals);
+            $proposalRevisionCount = 0;
+            $proposalWorkflowStates = [];
             foreach ($proposals as $index => $raw) {
+                $proposalId = (string) ($raw['id'] ?? '');
+                $workflow = $proposalWorkflow->record($proposalId);
+                $revisions = array_values(array_filter((array) ($workflow['revisions'] ?? []), 'is_array'));
+                $proposalRevisionCount += count($revisions);
+                $workflowState = strtoupper((string) ($workflow['state'] ?? 'PENDING_REVIEW'));
+                $proposalWorkflowStates[$workflowState] = ($proposalWorkflowStates[$workflowState] ?? 0) + 1;
+                $latestRevision = $revisions === [] ? null : $revisions[array_key_last($revisions)];
+                if (is_array($latestRevision['proposed_question'] ?? null)) $raw['proposed_question'] = $latestRevision['proposed_question'];
+                $raw['_audit_workflow_state'] = $workflowState;
+                $raw['_audit_revision_count'] = count($revisions);
+                $raw['_audit_current_revision_number'] = is_array($latestRevision) ? (int) ($latestRevision['revision_number'] ?? count($revisions)) : 0;
                 $q = self::normalizeQuestion($raw, 'PENDING_PROPOSAL');
                 $key = 'PENDING_PROPOSAL:' . ((string) ($raw['id'] ?? $q['question_id']) ?: 'missing-' . $index);
-                $items[] = ['source' => 'PENDING_PROPOSAL', 'source_index' => $index, 'question_id' => $q['question_id'], 'question_key' => $key, 'audit_record_id' => $this->auditRecordId($key), 'board_id' => $q['board_id'], 'subject_id' => $q['subject_id'], 'topic_id' => $q['topic_id'], 'approval_state' => 'PENDING_PROPOSAL', 'content_fingerprint' => $this->fingerprint($raw, 'PENDING_PROPOSAL')];
+                $items[] = ['source' => 'PENDING_PROPOSAL', 'source_index' => $index, 'question_id' => $q['question_id'], 'question_key' => $key, 'audit_record_id' => $this->auditRecordId($key), 'board_id' => $q['board_id'], 'subject_id' => $q['subject_id'], 'topic_id' => $q['topic_id'], 'approval_state' => 'PENDING_PROPOSAL', 'workflow_state' => $workflowState, 'proposal_revision_count' => count($revisions), 'current_revision_number' => (int) ($raw['_audit_current_revision_number'] ?? 0), 'content_fingerprint' => $this->fingerprint($raw, 'PENDING_PROPOSAL')];
+                $proposalAuditRecords[$index] = $raw;
             }
             $fingerprint = hash('sha256', json_encode(array_column($items, 'content_fingerprint'), JSON_THROW_ON_ERROR));
-            $result = ['items' => $items, 'canonical_count' => count($canonical), 'proposal_count' => count($proposals), 'inventory_fingerprint' => $fingerprint, 'error' => '', 'duplicate_ids' => array_filter($allIds, static fn(int $count): bool => $count > 1)];
-            if ($withRecords) { $result['canonical_records'] = $canonical; $result['proposal_records'] = $proposals; }
+            $result = ['items' => $items, 'canonical_count' => count($canonical), 'proposal_count' => count($proposals), 'proposal_revision_count' => $proposalRevisionCount, 'proposal_workflow_states' => $proposalWorkflowStates, 'inventory_fingerprint' => $fingerprint, 'error' => '', 'duplicate_ids' => array_filter($allIds, static fn(int $count): bool => $count > 1)];
+            if ($withRecords) { $result['canonical_records'] = $canonical; $result['proposal_records'] = $proposalAuditRecords; }
             return $this->inventoryCache = $result;
         } catch (\Throwable $exception) {
-            return $this->inventoryCache = ['items' => [], 'canonical_count' => 0, 'proposal_count' => 0, 'inventory_fingerprint' => '', 'error' => $this->text($exception->getMessage(), 180), 'duplicate_ids' => []] + ($withRecords ? ['canonical_records' => [], 'proposal_records' => []] : []);
+            return $this->inventoryCache = ['items' => [], 'canonical_count' => 0, 'proposal_count' => 0, 'proposal_revision_count' => 0, 'proposal_workflow_states' => [], 'inventory_fingerprint' => '', 'error' => $this->text($exception->getMessage(), 180), 'duplicate_ids' => []] + ($withRecords ? ['canonical_records' => [], 'proposal_records' => []] : []);
         }
     }
 
     private function fingerprint(array $raw, string $source): string
     {
-        if ($source === 'PENDING_PROPOSAL') return hash('sha256', json_encode($this->stableValue($raw), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        if ($source === 'PENDING_PROPOSAL') {
+            unset($raw['_audit_workflow_state'], $raw['_audit_revision_count'], $raw['_audit_current_revision_number']);
+            return hash('sha256', json_encode($this->stableValue($raw), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
+        }
         foreach (['timesUsed', 'timesCorrect', 'timesIncorrect', 'updatedAt'] as $ignored) unset($raw[$ignored]);
         return hash('sha256', json_encode($this->stableValue($raw), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
     }
@@ -1133,6 +1359,7 @@ final class QuestionAuditService
     private static function canonicalState(array $raw): string
     {
         $state = strtoupper((string) ($raw['approval_state'] ?? $raw['review_status'] ?? $raw['status'] ?? 'OTHER'));
+        if (($raw['disabled'] ?? false) === true || (($raw['enabled'] ?? true) === false) || in_array($state, ['DISABLED', 'INACTIVE'], true)) return 'DISABLED';
         return match ($state) {
             'APPROVED' => 'APPROVED',
             'ACTIVE', 'PUBLISHED' => 'ACTIVE',
@@ -1253,7 +1480,8 @@ final class QuestionAuditService
         $map = ['board' => 'board_id', 'subject' => 'subject_id', 'topic' => 'topic_id', 'question_id' => 'question_id', 'severity' => 'severity', 'category' => 'category', 'status' => 'status', 'review_category' => 'review_category', 'approval_state' => 'approval_state', 'duplicate_group' => 'duplicate_group', 'assigned_reviewer' => 'assigned_reviewer'];
         foreach ($map as $filter => $field) if (($filters[$filter] ?? '') !== '' && strcasecmp((string) ($row[$field] ?? ''), $filters[$filter]) !== 0) return false;
         if ($filters['review_status'] !== '' && strcasecmp((string) ($row['review_status'] ?? ''), $filters['review_status']) !== 0) return false;
-        if ($filters['source_status'] !== '' && strcasecmp((string) ($row['classification'] ?? ''), $filters['source_status']) !== 0) return false;
+        $classification = $filters['classification'] !== '' ? $filters['classification'] : $filters['source_status'];
+        if ($classification !== '' && strcasecmp((string) ($row['classification'] ?? ''), $classification) !== 0) return false;
         $date = substr((string) ($row['detected_at'] ?? ''), 0, 10);
         if ($filters['date_from'] !== '' && $date < $filters['date_from']) return false;
         if ($filters['date_to'] !== '' && $date > $filters['date_to']) return false;
