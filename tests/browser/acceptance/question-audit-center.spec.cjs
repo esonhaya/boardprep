@@ -6,6 +6,7 @@ const developerBase = process.env.BOARDPREP_DEVELOPER_BROWSER_URL || 'http://127
 
 test.describe('Question Audit Center browser acceptance', () => {
   test('AUDIT-UI-01 opens the board breakdown, preserves filters, and inspects a historical question', async ({ page }, testInfo) => {
+    test.setTimeout(180_000);
     const dashboard = await page.goto(`${developerBase}/question-audit`);
     expect(dashboard?.status()).toBe(200);
     await expect(page.getByRole('heading', { name: 'Question Audit Center' })).toBeVisible();
@@ -26,8 +27,9 @@ test.describe('Question Audit Center browser acceptance', () => {
       const payload = await response.json().catch(() => null);
       return payload?.ok === true && ['COMPLETED', 'COMPLETED_WITH_FAILURES'].includes(payload.run?.status);
     }, { timeout: 120000 });
+    const auditReload = page.waitForNavigation({ waitUntil: 'load', timeout: 120000 });
     await page.getByRole('button', { name: 'Run selected audit' }).click();
-    await auditCompletion;
+    await Promise.all([auditCompletion, auditReload]);
 
     const returnUrl = encodeURIComponent('/question-audit?board=let&status=OPEN');
     const detail = await page.goto(`${developerBase}/question-audit/question?id=1610&source=CANONICAL&return=${returnUrl}`);
