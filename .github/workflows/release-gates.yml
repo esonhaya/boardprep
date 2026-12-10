@@ -339,7 +339,7 @@ jobs:
           cat "$BOARDPREP_RELEASE_CANDIDATE_EVIDENCE_DIR/composer-install.log"
           exit "$status"
 
-      - name: Run the four corrected Doctor regressions and release packaging test
+      - name: Run focused Doctor, audit batching, and release packaging regressions
         run: |
           set -euo pipefail
           failed=0
@@ -361,6 +361,7 @@ jobs:
           run_test simulator-recovery tools/Tests/DoctorSimulatorStateIsolationTest.php
           run_test developer-health tools/Tests/Batch675StaticDoctorPrecisionTest.php
           run_test production-configuration tools/Tests/ProductReadinessTest.php
+          run_test audit-duplicate-batch-size tools/Tests/QuestionAuditDuplicateBatchSizeTest.php
           run_test release-packaging tools/Tests/ReleasePackageTest.php
           exit "$failed"
 

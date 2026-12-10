@@ -20,10 +20,11 @@ final class QuestionAuditService
     public const RULE_VERSION = '1.1.4';
     public const PAGE_SIZE = 25;
     public const MAX_PAGE_SIZE = 100;
-    // The measured 1,000-item structural batch peaked at 241 MB. Duplicate
-    // candidate work remains clamped to 500 rows to stay within the 256 MiB
-    // target while reducing repeated whole-file JSON checkpoint rewrites.
     public const BATCH_SIZE = 1000;
+    // Batch 781 measured 178,262,016 bytes for the 500-row duplicate pass.
+    // A 750-row cap is a conservative increase to reduce repeated full-
+    // collection JSON rewrites; the final full run verifies its memory use.
+    public const DUPLICATE_BATCH_SIZE = 750;
     private const RUNS = 'question-audit-runs';
     private const ITEMS = 'question-audit-run-items';
     private const RECORDS = 'question-audit-records';
@@ -638,7 +639,7 @@ final class QuestionAuditService
             foreach ($items as $index => $item) {
                 if (is_array($item) && ($item['run_id'] ?? '') === ($run['run_id'] ?? '') && ($item['duplicate_status'] ?? '') === 'PENDING' && ($item['data_status'] ?? '') === 'DONE') {
                     $duplicatePending[$index] = $item;
-                    if (count($duplicatePending) >= max(100, min(500, $limit))) break;
+                    if (count($duplicatePending) >= max(100, min(self::DUPLICATE_BATCH_SIZE, $limit))) break;
                 }
             }
             $profile['duplicate_queue_scan_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
