@@ -363,11 +363,16 @@ final class ReleaseReadinessService
         $storageSource = $read('app/Storage/JsonStorage.php');
         $exclusiveStorageWrites = str_contains($storageSource, 'LOCK_EX')
             && str_contains($storageSource, 'flock($handle, LOCK_EX)');
-        $sameDirectoryTemporaryWrite = preg_match(
+        $sameDirectoryTemporaryPath = preg_match(
             '/\btempnam\s*\(\s*dirname\s*\(\s*\$path\s*\)/',
             $storageSource
-        ) === 1
-            && str_contains($storageSource, '$written !== strlen($payload)');
+        ) === 1;
+        $completePayloadWrite = str_contains($storageSource, '$written !== strlen($payload)');
+        $completeChunkedWrite = str_contains($storageSource, '$written !== strlen($chunk)')
+            && str_contains($storageSource, 'writeTemporaryChunk($handle, $chunk)')
+            && str_contains($storageSource, 'fflush($handle)');
+        $sameDirectoryTemporaryWrite = $sameDirectoryTemporaryPath
+            && ($completePayloadWrite || $completeChunkedWrite);
         $atomicStorageReplacement = preg_match(
             '/\brename\s*\(\s*\$(?:temp|temporary)\s*,\s*\$path\s*\)/',
             $storageSource
