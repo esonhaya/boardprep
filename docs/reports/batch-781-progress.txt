@@ -1,0 +1,44 @@
+BATCH=781
+START_UTC=2026-12-10T13:43:30Z (reconciled from docs/reports/batch-781-evidence/baseline.txt)
+CURRENT_UTC=2026-12-10T16:23:19Z
+START_SHA=26cde2320bbe08cef5fd49b1940c323a18b67cf5
+CANDIDATE_BASE_SHA=26cde2320bbe08cef5fd49b1940c323a18b67cf5
+REMOTE_BRANCH=batch-754-browser-acceptance-infrastructure
+REMOTE_SHA_AT_START=26cde2320bbe08cef5fd49b1940c323a18b67cf5
+
+PHASE_STATUS
+A_VERIFICATION=PASS: Batch 780 evidence and live runtime reconcile to 9,123 canonical questions, 277 proposal records before the Q1265 proposal, 9,400 auditable records before that proposal, and the retained audit/run/finding totals. Stashes, both worktrees, local rollback releases, and permanent runtime were verified.
+B_PERFORMANCE=PARTIAL: Regression root cause is client inter-request idle time, not PHP regression (Batch 780 server request sum 957.806 s; observed client gaps 2,163.814 s). Targeted JSON/SQLite, bounded processing, index, reconciliation and cache instrumentation changes are implemented. Focused 500/1,000 benchmarks remain below 256 MiB; one final full audit and dashboard cold/warm measurements remain.
+C_ACADEMIC_REVIEW=PARTIAL: Full question content/choices/answer/explanation inspected and individually evidenced for 338 unique questions across all ten boards; 26 reproducible calculations; five question-specific source checks; ten actual authoritative sources/pages; all 85 exact-duplicate groups and 309 members compared. No qualified human review or approval has been claimed.
+D_IN_SITE_REVIEW=PARTIAL: Existing detail page has a CSRF-protected structured evidence workflow and investigation progress by board/subject; synthetic HTTP tests pass. Live evidence import and installed-site acceptance remain.
+E_RELEASE_INSTALL=NOT_RUN: Candidate commit/push, package, remote CI, final audit, permanent installation, and local web acceptance remain.
+
+PERFORMANCE_EVIDENCE
+- Batch 780 baseline: full audit 3,147 s; client wall 3,160 s; summed request time 957.806 s; peak memory 505,249,792 bytes.
+- Batch 779-to-780 timing regression: 2,163.814 s observed idle between Batch 780 HTTP responses versus 170.074 s in Batch 779. Server execution improved by 244.761 s (20.36%).
+- Full-run inventory startup: 9,400 items in about 2.94 s; 124,067,840-byte process peak; whole historical materialization skipped.
+- Structural 500-item batch: 13.912 s; peak 224,399,360 bytes. Structural 1,000-item batch: 15.9996 s; peak 241,176,576 bytes.
+- Duplicate 500-item batch: 22.2625 s; peak 264,245,248 bytes (below 268,435,456 target by 4,190,208 bytes). This is tight headroom and is explicitly retained as a limitation pending the final run.
+- The audit target of 600 s has not yet been claimed. End-to-end final timing must report measured server time and client overhead separately.
+
+ACADEMIC_EVIDENCE
+- Manifest: docs/reports/batch-781-evidence/academic-question-evidence.json; full reviewed snapshots are attached per question.
+- Sources: docs/reports/batch-781-evidence/authoritative-source-evidence.json.
+- Exact duplicates: docs/reports/batch-781-evidence/exact-duplicate-groups.tsv and exact-duplicate-question-snapshots.jsonl. Content/choice/answer/explanation/board/subject mismatches: 0. Potential excess copies: 224; consolidation remains unapproved pending learner-history and qualified CE review.
+- Q1044 has a canonical data table. The table supports observed agreement 87.5% and Cohen's kappa about 0.749; the earlier handoff note that its data table was missing was incorrect.
+- Q1265 proposal: question-audit-correction-1452a8e9f026e6134ae92733; pending review, noncanonical, original question unchanged.
+- Q89 proposal remains question-audit-correction-b65436a50a8e9c91d5aaed99 and pending qualified English review.
+- Q1610 thermodynamics scope is supported by accessed PRC 2024 TOS and September 2026 materials; Batch 780's calculation was not repeated.
+- 511 ME thin-content cues were verified as historical false positives caused by board-local aliases; mapping normalization resolves mathematics (172), power plant engineering (133), and machine design/materials/shop practice (206). They remain historical stale findings, not current academic verification.
+- The 270 topic mapping findings are in pending proposals (266 LET, 4 ARCH), not canonical learner questions. Twenty custom topic IDs remain unregistered, but no canonical learner-navigation break was found. No bulk academic reclassification was made.
+- 1,330 broad ARCH/REE scope cues remain for qualified question-level review; current exact mapping of Q1610 does not close the remaining scope backlog.
+
+TESTS
+PASS QuestionAuditCenterTest.php
+PASS QuestionAuditDuplicateIdTest.php
+PASS StorageReadCacheTest.php
+PASS QuestionAuditAccessHttpTest.php (rerun after final metric/controller changes)
+Tests use isolated synthetic storage. Full Doctor was not run.
+
+NEXT
+Focused regressions, lint, and diff-check now pass after the final metric/controller changes. Commit intended code/evidence/checkpoints only, push non-force, generate the shared-hosting package, install it with rollback preserved, measure dashboard cold/warm routes, perform one final 9,401-record full audit, persist the 340 question-level evidence records through the installed in-site workflow, then verify all integrity snapshots and write/copy the final report.

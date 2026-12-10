@@ -150,6 +150,8 @@ $proposalWorkflow->recordRevision($proposalId, $proposalReviewerId, $proposalVer
 
 $audit = new \App\Services\Question\QuestionAuditService($json, $fixture);
 $start = $audit->startRun([], 'all');
+$startMetrics = $audit->startPerformanceMetrics();
+$assert(($startMetrics['start_run_ms'] ?? 0) > 0 && ($startMetrics['peak_memory_bytes'] ?? 0) > 0, 'Audit start performance metrics were not recorded.');
 $assert($start['total'] === 295, 'Full inventory did not include all nineteen canonical fixture records plus the 276 pending B695 proposals.');
 $run = $start;
 for ($guard = 0; $guard < 20 && $run['status'] === 'RUNNING'; $guard++) $run = $audit->processBatch(250);
@@ -221,7 +223,7 @@ $assert(is_array($exactOneFinding) && is_array($exactTwoFinding) && is_array($re
     && ($exactOneFinding['duplicate_group'] ?? '') !== ($reorderedOneFinding['duplicate_group'] ?? '')
     && str_contains((string) ($reorderedOneFinding['evidence'] ?? ''), '999019')
     && !str_contains((string) ($reorderedOneFinding['evidence'] ?? ''), '999018'),
-    'Exact duplicate groups were incorrectly repeated as reordered-choice warnings.');
+    'Exact duplicate groups were incorrectly repeated as reordered-choice warnings: ' . json_encode([$exactOneFinding, $exactTwoFinding, $reorderedOneFinding], JSON_UNESCAPED_SLASHES));
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['code'] ?? '') === 'CONFLICTING_DUPLICATE_ANSWER')) >= 2, 'Reordered duplicate choices with different keyed answers were not surfaced as a review cue.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'INVALID_ANSWER_KEY')) === 1, 'An invalid answer key was not detected.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'MISSING_EXPLANATION')) === 1, 'A missing explanation was not detected.');
@@ -273,6 +275,50 @@ $streamedExport = iterator_to_array($audit->iterateFindingsForExport([], ['CANON
 $assert($streamedExport === $export, 'Streaming finding export changed selected export rows or ordering.');
 $detail = $audit->questionDetail('999001', 'CANONICAL');
 $assert(is_array($detail) && count($detail['related_questions']) > 0, 'Question inspection did not show related duplicate candidates.');
+$canonicalBeforeInvestigation = $json->find('questions', '999001');
+$investigationInput = [
+    'investigation_key' => 'synthetic-calculation-999001', 'batch' => 781,
+    'classification' => 'SUPPORTED_BY_REPRODUCIBLE_CALCULATION', 'method' => 'REPRODUCIBLE_CALCULATION',
+    'evidence_summary' => 'The displayed rate and time produce the recorded keyed answer under the stated constant-rate assumption.',
+    'calculation' => 'Distance = rate × time = 8 km/h × 7.5 h = 60 km; the 60 km answer choice is keyed.',
+    'remaining_uncertainty' => 'This arithmetic check does not establish whether the real-world constant-rate assumption is appropriate.',
+];
+$investigation = $audit->recordAcademicInvestigation('CANONICAL:999001', 'local-developer', $investigationInput);
+$duplicateInvestigation = $audit->recordAcademicInvestigation('CANONICAL:999001', 'local-developer', $investigationInput);
+$investigationDetail = $audit->questionDetail('999001', 'CANONICAL');
+$investigatedQuestions = $audit->questionsPage(['verification_state' => 'ACADEMIC_INVESTIGATION_RECORDED', 'question_per_page' => 10]);
+$investigationSummary = $audit->summary()['academic_investigation_progress'];
+$investigationAuditRecordId = 'qar-' . hash('sha256', 'CANONICAL:999001');
+$assert(($investigation['human_verified'] ?? true) === false
+    && ($investigation['approval_status'] ?? '') === 'NOT_APPROVED'
+    && ($duplicateInvestigation['id'] ?? '') === ($investigation['id'] ?? '')
+    && count($investigationDetail['review_state']['academic_investigations'] ?? []) === 1
+    && ($json->find('questions', '999001') === $canonicalBeforeInvestigation)
+    && empty($json->find('question-audit-records', $investigationAuditRecordId)['human_verified'])
+    && $investigatedQuestions['total'] === 1 && $investigatedQuestions['items'][0]['investigation_count'] === 1
+    && $investigationSummary['unique_questions_inspected'] === 1
+    && $investigationSummary['questions_independently_calculated'] === 1
+    && $investigationSummary['questions_supported_by_evidence'] === 1
+    && $investigationSummary['new_questions_inspected_this_batch'] === 1,
+    'Investigation evidence was not idempotently persisted, visible in the site inventory, or kept separate from canonical changes and human verification.');
+$duplicateInputs = [
+    'batch' => 781, 'classification' => 'DUPLICATE_OR_REDUNDANT', 'method' => 'DUPLICATE_CONTENT_COMPARISON',
+    'evidence_summary' => 'Synthetic fixture: the two question snapshots are exact duplicates for progress-metric verification only.',
+    'remaining_uncertainty' => 'Synthetic fixture only; no real question consolidation is proposed.',
+    'duplicate_group' => 'synthetic-duplicate-group-999001-999002', 'related_question_ids' => ['999001', '999002'],
+];
+$audit->recordAcademicInvestigation('CANONICAL:999001', 'local-developer', $duplicateInputs + ['investigation_key' => 'synthetic-duplicate-999001']);
+$audit->recordAcademicInvestigation('CANONICAL:999002', 'local-developer', $duplicateInputs + ['investigation_key' => 'synthetic-duplicate-999002']);
+$duplicateProgress = $audit->summary()['academic_investigation_progress'];
+$assert(($duplicateProgress['duplicate_groups_reviewed'] ?? -1) === 1
+    && ($duplicateProgress['duplicate_questions_reviewed'] ?? -1) === 2
+    && ($duplicateProgress['potential_excess_copies'] ?? -1) === 1
+    && !array_key_exists('confirmed_redundant_questions', $duplicateProgress),
+    'Duplicate investigation progress did not separate compared records, group count, and potential copies from a confirmed redundancy conclusion.');
+$expectFailure(fn() => $audit->recordAcademicInvestigation('CANONICAL:999001', 'local-developer', [
+    'classification' => 'SUPPORTED_BY_ACCESSED_SOURCE', 'method' => 'AUTHORITATIVE_SOURCE',
+    'evidence_summary' => 'A source result without any reference details.', 'remaining_uncertainty' => 'No source locator was provided.',
+]), 'INVESTIGATION_SOURCE_DETAILS_REQUIRED', 'source investigation without an accessed source locator');
 
 $single = $audit->startRun(['question_id' => '999001', 'source' => 'CANONICAL'], 'question', ['999001']);
 $assert($single['total'] === 1, 'Single-question audit did not honor its question ID and source.');

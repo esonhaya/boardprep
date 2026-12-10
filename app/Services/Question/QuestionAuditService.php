@@ -20,11 +20,10 @@ final class QuestionAuditService
     public const RULE_VERSION = '1.1.4';
     public const PAGE_SIZE = 25;
     public const MAX_PAGE_SIZE = 100;
-    // Keep each website checkpoint bounded while reducing repeated whole-file
-    // JSON persistence work. Termux measurements at 100 records peaked below
-    // 12 seconds per request; 150 preserves headroom under ordinary PHP proxy
-    // limits while cutting the number of large collection rewrites.
-    public const BATCH_SIZE = 150;
+    // The measured 1,000-item structural batch peaked at 241 MB. Duplicate
+    // candidate work remains clamped to 500 rows to stay within the 256 MiB
+    // target while reducing repeated whole-file JSON checkpoint rewrites.
+    public const BATCH_SIZE = 1000;
     private const RUNS = 'question-audit-runs';
     private const ITEMS = 'question-audit-run-items';
     private const RECORDS = 'question-audit-records';
@@ -94,6 +93,11 @@ final class QuestionAuditService
     private ?array $findingCache = null;
     private array $studyCoverageCache = [];
     private array $studyAvailabilityByBoard = [];
+    private array $lastProcessMetrics = [];
+    private array $lastStartMetrics = [];
+    private array $lastSummaryMetrics = [];
+    private float $lastLockWaitMilliseconds = 0.0;
+    private float $historicalFindingLoadMilliseconds = 0.0;
 
     public function __construct(?StorageInterface $storage = null, ?string $storagePath = null)
     {
@@ -123,8 +127,40 @@ final class QuestionAuditService
     }
 
     /** @return array<string,mixed> */
+    public function processPerformanceMetrics(): array
+    {
+        $metrics = $this->lastProcessMetrics;
+        if (method_exists($this->storage, 'operationMetrics')) {
+            $metrics['json_storage'] = $this->storage->operationMetrics();
+        }
+        return $metrics;
+    }
+
+    /** @return array<string,mixed> */
+    public function startPerformanceMetrics(): array
+    {
+        $metrics = $this->lastStartMetrics;
+        if (method_exists($this->storage, 'operationMetrics')) {
+            $metrics['storage_operations'] = $this->storage->operationMetrics();
+        }
+        return $metrics;
+    }
+
+    /** @return array<string,mixed> */
+    public function summaryPerformanceMetrics(): array
+    {
+        $metrics = $this->lastSummaryMetrics;
+        if (method_exists($this->storage, 'operationMetrics')) {
+            $metrics['storage_operations'] = $this->storage->operationMetrics();
+        }
+        return $metrics;
+    }
+
+    /** @return array<string,mixed> */
     public function summary(): array
     {
+        $summaryStartedAt = hrtime(true);
+        $profile = [];
         $cacheSources = RepositorySnapshotCache::sourcePathsForCollections([
             'questions', 'academic-correction-proposals', 'academic-proposal-workflow',
             self::RUNS, self::ITEMS, self::RECORDS, self::FINDINGS, self::REVIEWS,
@@ -132,18 +168,34 @@ final class QuestionAuditService
         $cacheSources[] = dirname(__DIR__, 3) . '/docs/reports/batch-713-cohort-disposition.json';
         $cacheSources[] = __FILE__;
         $cacheable = in_array((string) (App::config('database', [])['driver'] ?? 'json'), ['json', 'sqlite'], true);
+        $cacheStartedAt = hrtime(true);
         if ($cacheable) {
-            $cached = RepositorySnapshotCache::load('question-audit-summary', $cacheSources, self::RULE_VERSION . '-summary-v3');
-            if ($cached !== null) return $cached;
+            $cached = RepositorySnapshotCache::load('question-audit-summary', $cacheSources, self::RULE_VERSION . '-summary-v4');
+            $profile['summary_cache_lookup_ms'] = (hrtime(true) - $cacheStartedAt) / 1_000_000;
+            $profile['summary_cache_state'] = RepositorySnapshotCache::lastLoadStatus();
+            if ($cached !== null) {
+                $profile['summary_cache_hit'] = true;
+                $profile['summary_total_ms'] = (hrtime(true) - $summaryStartedAt) / 1_000_000;
+                $this->lastSummaryMetrics = $profile;
+                return $cached;
+            }
+        } else {
+            $profile['summary_cache_hit'] = false;
+            $profile['summary_cache_state'] = 'DISABLED_FOR_STORAGE_DRIVER';
         }
+        $inventoryStartedAt = hrtime(true);
         $inventory = $this->inventory();
+        $profile['inventory_build_ms'] = (hrtime(true) - $inventoryStartedAt) / 1_000_000;
+        $recordsStartedAt = hrtime(true);
         $records = $this->indexById($this->storage->all(self::RECORDS));
         $findings = $this->allFindings();
         $run = $this->currentRun();
+        $profile['audit_record_finding_load_ms'] = (hrtime(true) - $recordsStartedAt) / 1_000_000;
+        $aggregationStartedAt = hrtime(true);
         $states = ['APPROVED' => 0, 'ACTIVE' => 0, 'DRAFT' => 0, 'PENDING_PROPOSAL' => 0, 'QUARANTINED' => 0, 'DISABLED' => 0, 'OTHER' => 0];
         $boards = [];
         foreach (self::BOARD_LABELS as $id => $label) {
-            $boards[$id] = ['id' => $id, 'label' => $label, 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => [], 'classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
+            $boards[$id] = ['id' => $id, 'label' => $label, 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'investigated_questions' => 0, 'calculated_questions' => 0, 'source_checked_questions' => 0, 'evidence_supported_questions' => 0, 'evidence_contradicted_questions' => 0, 'ambiguous_questions' => 0, 'duplicate_questions_reviewed' => 0, 'duplicate_groups_reviewed' => 0, 'potential_excess_copies' => 0, 'states' => [], 'classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
         }
         $subjects = [];
         $audited = $confirmedQuestions = $humanReview = $sourceReview = $sourceVerified = $noAutomated = $stale = $humanVerified = $heuristicQuestions = 0;
@@ -152,12 +204,12 @@ final class QuestionAuditService
             $state = (string) $item['approval_state'];
             $states[$state] = ($states[$state] ?? 0) + 1;
             $board = (string) $item['board_id'];
-            if (!isset($boards[$board])) $boards[$board] = ['id' => $board, 'label' => strtoupper($board ?: 'UNKNOWN'), 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => [], 'classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
+            if (!isset($boards[$board])) $boards[$board] = ['id' => $board, 'label' => strtoupper($board ?: 'UNKNOWN'), 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'investigated_questions' => 0, 'calculated_questions' => 0, 'source_checked_questions' => 0, 'evidence_supported_questions' => 0, 'evidence_contradicted_questions' => 0, 'ambiguous_questions' => 0, 'duplicate_questions_reviewed' => 0, 'duplicate_groups_reviewed' => 0, 'potential_excess_copies' => 0, 'states' => [], 'classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
             $boards[$board]['total']++;
             $boards[$board]['states'][$state] = ($boards[$board]['states'][$state] ?? 0) + 1;
             $subject = (string) ($item['subject_id'] ?: 'UNKNOWN');
             $subjectKey = $board . "\0" . $subject;
-            $subjects[$subjectKey] ??= ['board_id' => $board, 'subject_id' => $subject, 'total' => 0, 'audited' => 0, 'open_findings' => 0, 'unique_affected' => 0, 'questions_confirmed_defect' => 0, 'questions_heuristic_cue' => 0, 'questions_source_verification' => 0, 'questions_qualified_review' => 0, 'questions_human_verified' => 0, 'questions_no_automated_finding' => 0, 'finding_classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => []];
+            $subjects[$subjectKey] ??= ['board_id' => $board, 'subject_id' => $subject, 'total' => 0, 'audited' => 0, 'open_findings' => 0, 'unique_affected' => 0, 'investigated_questions' => 0, 'calculated_questions' => 0, 'source_checked_questions' => 0, 'evidence_supported_questions' => 0, 'evidence_contradicted_questions' => 0, 'ambiguous_questions' => 0, 'duplicate_questions_reviewed' => 0, 'duplicate_groups_reviewed' => 0, 'potential_excess_copies' => 0, 'questions_confirmed_defect' => 0, 'questions_heuristic_cue' => 0, 'questions_source_verification' => 0, 'questions_qualified_review' => 0, 'questions_human_verified' => 0, 'questions_no_automated_finding' => 0, 'finding_classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => []];
             $subjects[$subjectKey]['total']++;
             $recordId = (string) $item['audit_record_id'];
             $record = $records[$recordId] ?? null;
@@ -258,6 +310,8 @@ final class QuestionAuditService
         }
         unset($subjectSummary);
         usort($subjects, static fn(array $a, array $b): int => [$a['board_id'], $a['subject_id']] <=> [$b['board_id'], $b['subject_id']]);
+        $academicProgress = $this->academicInvestigationProgress($inventory['items'], $boards, $subjects);
+        $approvedCorrections = $this->approvedCorrectionCount();
         $summary = [
             'total_questions' => count($inventory['items']),
             'canonical_questions' => $inventory['canonical_count'],
@@ -274,6 +328,7 @@ final class QuestionAuditService
             'questions_with_heuristic_cues' => $heuristicQuestions,
             'questions_without_automated_findings' => $noAutomated,
             'pending_correction_proposals' => $this->pendingCorrectionCount(),
+            'approved_corrections' => $approvedCorrections,
             'pending_academic_proposals' => $this->pendingAcademicProposalCount(),
             'resolved_findings' => $statusCounts['RESOLVED'],
             'reopened_findings' => $statusCounts['REOPENED'],
@@ -285,6 +340,7 @@ final class QuestionAuditService
             'finding_classification_counts' => $findingClassificationCounts,
             'question_verification_counts' => $questionVerificationCounts,
             'human_verified_questions' => $humanVerified,
+            'academic_investigation_progress' => $academicProgress,
             'question_states' => $states,
             'subject_counts' => $this->subjectCounts($inventory['items']),
             'subject_breakdown' => array_values($subjects),
@@ -301,14 +357,26 @@ final class QuestionAuditService
             'inventory_error' => $inventory['error'],
         ];
         $summary['catalog'] = $this->catalogFromItems($inventory['items']);
-        if ($cacheable) RepositorySnapshotCache::store('question-audit-summary', $cacheSources, self::RULE_VERSION . '-summary-v3', $summary);
+        $profile['summary_aggregation_ms'] = (hrtime(true) - $aggregationStartedAt) / 1_000_000;
+        if ($cacheable) {
+            $cacheStartedAt = hrtime(true);
+            RepositorySnapshotCache::store('question-audit-summary', $cacheSources, self::RULE_VERSION . '-summary-v4', $summary);
+            $profile['summary_cache_store_ms'] = (hrtime(true) - $cacheStartedAt) / 1_000_000;
+        }
+        $profile['summary_cache_hit'] = false;
+        $profile['summary_total_ms'] = (hrtime(true) - $summaryStartedAt) / 1_000_000;
+        $this->lastSummaryMetrics = $profile;
         return $summary;
     }
 
     /** Create an all, scoped, selected, changed-only, or unresolved-only run. */
     public function startRun(array $filters = [], string $mode = 'all', array $selectedIds = []): array
     {
-        return $this->withLock(function () use ($filters, $mode, $selectedIds): array {
+        $startedAt = hrtime(true);
+        $this->lastStartMetrics = [];
+        return $this->withLock(function () use ($filters, $mode, $selectedIds, $startedAt): array {
+            $profile = [];
+            $stageStartedAt = hrtime(true);
             $active = $this->currentRun();
             $supersededRun = null;
             if (is_array($active) && in_array(($active['status'] ?? ''), ['RUNNING', 'CANCELLED'], true)) {
@@ -319,58 +387,79 @@ final class QuestionAuditService
                 $active['superseded_reason'] = 'A different audit rule version cannot safely resume this checkpoint.';
                 $supersededRun = $active;
             }
-            $inventory = $this->inventory(true);
+            // A run queue needs only stable IDs, metadata, and fingerprints;
+            // retaining the full 9K source records here doubled the bank's
+            // live memory without helping the bounded processor.
+            $inventory = $this->inventory(false);
+            $profile['inventory_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
             if ($inventory['error'] !== '') throw new RuntimeException('QUESTION_INVENTORY_UNAVAILABLE:' . $inventory['error']);
-            $records = $this->indexById($this->storage->all(self::RECORDS));
-            $findings = $this->indexById($this->storage->all(self::FINDINGS));
-            $findingsByRecordId = [];
-            foreach ($findings as $findingId => $finding) {
-                if (is_array($finding)) $findingsByRecordId[(string) ($finding['audit_record_id'] ?? '')][] = $findingId;
-            }
+            $mode = in_array($mode, ['all', 'board', 'subject', 'question', 'changed', 'unresolved'], true) ? $mode : 'all';
+            $records = $findings = $openByQuestion = [];
             $staleRecordsChanged = false;
             $staleFindingsChanged = false;
-            foreach ($inventory['items'] as $item) {
-                $previous = $records[(string) $item['audit_record_id']] ?? null;
-                if (!is_array($previous) || (($previous['audit_version'] ?? '') === self::RULE_VERSION
-                    && ($previous['content_fingerprint'] ?? '') === $item['content_fingerprint'])) continue;
-                if (($previous['audit_status'] ?? '') !== 'STALE') {
-                    $previous['audit_status'] = 'STALE';
-                    $previous['stale_at'] = gmdate(DATE_ATOM);
-                    $records[$previous['id']] = $previous;
-                    $staleRecordsChanged = true;
+            if ($mode !== 'all') {
+                // Full-bank runs reconcile every record as its bounded item is
+                // processed. Preloading the entire records and findings banks
+                // here doubled the peak memory before the first checkpoint.
+                $stageStartedAt = hrtime(true);
+                $records = $this->indexById($this->storage->all(self::RECORDS));
+                $profile['record_load_and_index_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $stageStartedAt = hrtime(true);
+                $findings = $this->indexById($this->storage->all(self::FINDINGS));
+                $profile['finding_load_and_index_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $stageStartedAt = hrtime(true);
+                $findingsByRecordId = [];
+                foreach ($findings as $findingId => $finding) {
+                    if (is_array($finding)) $findingsByRecordId[(string) ($finding['audit_record_id'] ?? '')][] = $findingId;
                 }
-                $contentChanged = ($previous['content_fingerprint'] ?? '') !== $item['content_fingerprint'];
-                foreach ($findingsByRecordId[(string) $item['audit_record_id']] ?? [] as $findingId) {
-                    $finding = $findings[$findingId] ?? null;
-                    if (!is_array($finding) || ($finding['audit_record_id'] ?? '') !== $item['audit_record_id']
-                        || in_array($finding['status'] ?? '', ['RESOLVED', 'DISMISSED', 'STALE'], true)) continue;
-                    $finding['stale_from_status'] = (string) ($finding['status'] ?? 'OPEN');
-                    $finding['stale_reason'] = $contentChanged ? 'CONTENT_CHANGED' : 'AUDIT_RULE_VERSION_CHANGED';
-                    $finding['status'] = 'STALE';
-                    $finding['stale_at'] = gmdate(DATE_ATOM);
-                    $findings[$findingId] = $finding;
-                    $staleFindingsChanged = true;
+                foreach ($inventory['items'] as $item) {
+                    $previous = $records[(string) $item['audit_record_id']] ?? null;
+                    if (!is_array($previous) || (($previous['audit_version'] ?? '') === self::RULE_VERSION
+                        && ($previous['content_fingerprint'] ?? '') === $item['content_fingerprint'])) continue;
+                    if (($previous['audit_status'] ?? '') !== 'STALE') {
+                        $previous['audit_status'] = 'STALE';
+                        $previous['stale_at'] = gmdate(DATE_ATOM);
+                        $records[$previous['id']] = $previous;
+                        $staleRecordsChanged = true;
+                    }
+                    $contentChanged = ($previous['content_fingerprint'] ?? '') !== $item['content_fingerprint'];
+                    foreach ($findingsByRecordId[(string) $item['audit_record_id']] ?? [] as $findingId) {
+                        $finding = $findings[$findingId] ?? null;
+                        if (!is_array($finding) || ($finding['audit_record_id'] ?? '') !== $item['audit_record_id']
+                            || in_array($finding['status'] ?? '', ['RESOLVED', 'DISMISSED', 'STALE'], true)) continue;
+                        $finding['stale_from_status'] = (string) ($finding['status'] ?? 'OPEN');
+                        $finding['stale_reason'] = $contentChanged ? 'CONTENT_CHANGED' : 'AUDIT_RULE_VERSION_CHANGED';
+                        $finding['status'] = 'STALE';
+                        $finding['stale_at'] = gmdate(DATE_ATOM);
+                        $findings[$findingId] = $finding;
+                        $staleFindingsChanged = true;
+                    }
                 }
-            }
-            if ($staleRecordsChanged) $this->storage->replace(self::RECORDS, array_values($records));
-            if ($staleFindingsChanged) {
-                $this->storage->replace(self::FINDINGS, array_values($findings));
-                $this->findingCache = null;
-            }
-            $openByQuestion = [];
-            foreach ($findings as $finding) {
-                if (is_array($finding) && in_array(($finding['status'] ?? ''), ['OPEN', 'REOPENED', 'STALE'], true)) {
-                    $openByQuestion[(string) ($finding['question_key'] ?? '')] = true;
+                $profile['stale_history_reconciliation_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                if ($staleRecordsChanged) $this->storage->replace(self::RECORDS, array_values($records));
+                if ($staleFindingsChanged) {
+                    $this->storage->replace(self::FINDINGS, array_values($findings));
+                    $this->findingCache = null;
                 }
+                if ($mode === 'unresolved') foreach ($findings as $finding) {
+                    if (is_array($finding) && in_array(($finding['status'] ?? ''), ['OPEN', 'REOPENED', 'STALE'], true)) {
+                        $openByQuestion[(string) ($finding['question_key'] ?? '')] = true;
+                    }
+                }
+            } else {
+                $profile['record_load_and_index_ms'] = 0.0;
+                $profile['finding_load_and_index_ms'] = 0.0;
+                $profile['stale_history_reconciliation_ms'] = 0.0;
+                $profile['history_scan_skipped_for_full_run'] = true;
             }
             $selected = array_fill_keys(array_slice(array_values(array_unique(array_map('strval', $selectedIds))), 0, 2000), true);
-            $mode = in_array($mode, ['all', 'board', 'subject', 'question', 'changed', 'unresolved'], true) ? $mode : 'all';
             $boardFilter = strtolower($this->text($filters['board'] ?? '', 80));
             $subjectFilter = strtolower($this->text($filters['subject'] ?? '', 120));
             $questionFilter = $this->text($filters['question_id'] ?? '', 100);
             $sourceFilter = strtoupper($this->text($filters['source'] ?? '', 40));
             if (!in_array($sourceFilter, ['', 'CANONICAL', 'PENDING_PROPOSAL'], true)) $sourceFilter = '';
             $items = [];
+            $stageStartedAt = hrtime(true);
             foreach ($inventory['items'] as $position => $item) {
                 if ($mode === 'board' && ($boardFilter === '' || strtolower($item['board_id']) !== $boardFilter)) continue;
                 if ($mode === 'subject' && ($subjectFilter === '' || strtolower($item['subject_id']) !== $subjectFilter)) continue;
@@ -393,6 +482,7 @@ final class QuestionAuditService
                     'data_status' => 'PENDING', 'duplicate_status' => 'PENDING',
                 ];
             }
+            $profile['run_queue_build_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
             if ($items === []) throw new RuntimeException('AUDIT_SCOPE_HAS_NO_QUESTIONS');
             $runId = 'audit-' . gmdate('Ymd\THis\Z') . '-' . bin2hex(random_bytes(5));
             if ($supersededRun !== null) {
@@ -419,6 +509,11 @@ final class QuestionAuditService
             ];
             $this->storage->replace(self::ITEMS, $items);
             $this->upsert(self::RUNS, $run);
+            $profile['queue_persistence_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+            $profile['lock_wait_ms'] = $this->lastLockWaitMilliseconds;
+            $profile['start_run_ms'] = (hrtime(true) - $startedAt) / 1_000_000;
+            $profile['peak_memory_bytes'] = memory_get_peak_usage(true);
+            $this->lastStartMetrics = $profile;
             return $this->runProgress($run);
         });
     }
@@ -426,7 +521,13 @@ final class QuestionAuditService
     /** Process one bounded HTTP-sized chunk; callers may repeatedly resume it. */
     public function processBatch(int $limit = self::BATCH_SIZE): array
     {
-        return $this->withLock(function () use ($limit): array {
+        $this->lastProcessMetrics = [];
+        $this->lastLockWaitMilliseconds = 0.0;
+        $this->historicalFindingLoadMilliseconds = 0.0;
+        $profile = ['finding_cache_invalidations' => 0];
+        $startedAt = hrtime(true);
+        return $this->withLock(function () use ($limit, &$profile, $startedAt): array {
+            $stageStartedAt = hrtime(true);
             $run = $this->currentRun();
             if (!is_array($run)) throw new RuntimeException('NO_ACTIVE_AUDIT_RUN');
             if (($run['audit_version'] ?? '') !== self::RULE_VERSION) throw new RuntimeException('AUDIT_RUN_RULE_VERSION_CHANGED_RESTART_REQUIRED');
@@ -440,6 +541,8 @@ final class QuestionAuditService
             } elseif (($run['status'] ?? '') !== 'RUNNING') throw new RuntimeException('NO_ACTIVE_AUDIT_RUN');
             $limit = max(1, min(self::BATCH_SIZE, $limit));
             $items = $this->storage->all(self::ITEMS);
+            $profile['queue_load_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+            $stageStartedAt = hrtime(true);
             $pending = [];
             foreach ($items as $index => $item) {
                 if (is_array($item) && ($item['run_id'] ?? '') === ($run['run_id'] ?? '') && ($item['data_status'] ?? '') === 'PENDING') {
@@ -447,20 +550,33 @@ final class QuestionAuditService
                     if (count($pending) >= $limit) break;
                 }
             }
+            $profile['queue_scan_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
             if ($pending !== []) {
                 // The run queue already contains stable source positions and
                 // fingerprints. Rebuilding and hashing all 9K inventory items
                 // for every bounded HTTP batch was unnecessary; only load and
                 // hydrate source rows needed by this batch.
+                $stageStartedAt = hrtime(true);
                 [$canonical, $proposals] = $this->rawRecordsForBatch(array_values($pending));
-                $records = $this->indexById($this->storage->all(self::RECORDS));
-                $findings = $this->indexById($this->storage->all(self::FINDINGS));
+                $profile['question_load_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $batchRecordIds = array_values(array_unique(array_map(static fn(array $item): string => (string) $item['audit_record_id'], array_values($pending))));
+                $stageStartedAt = hrtime(true);
+                $records = $this->findRowsById(self::RECORDS, $batchRecordIds);
+                $profile['record_load_and_index_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $stageStartedAt = hrtime(true);
+                [$findings, $findingIdsByRecord] = $this->findingsForAuditRecords($batchRecordIds);
+                $profile['finding_load_and_index_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $profile['finding_record_index_ms'] = 0.0;
+                $profile['normalization_ms'] = 0.0;
+                $profile['rule_execution_ms'] = 0.0;
+                $profile['finding_reconciliation_ms'] = 0.0;
                 foreach ($pending as $index => $item) {
                     try {
                         $raw = $item['source'] === 'CANONICAL'
                             ? ($canonical[(int) $item['source_index']] ?? null)
                             : ($proposals[(int) $item['source_index']] ?? null);
                         if (!is_array($raw)) throw new RuntimeException('QUESTION_MISSING_FROM_INVENTORY');
+                        $stageStartedAt = hrtime(true);
                         $normalized = $this->normalizeQuestion($raw, (string) $item['source']);
                         $currentFingerprint = $this->fingerprint($raw, (string) $item['source']);
                         if ($normalized['question_id'] !== (string) $item['question_id']) {
@@ -469,12 +585,16 @@ final class QuestionAuditService
                             $normalized = $this->normalizeQuestion($raw, (string) $item['source']);
                             $currentFingerprint = $this->fingerprint($raw, (string) $item['source']);
                         }
+                        $profile['normalization_ms'] += (hrtime(true) - $stageStartedAt) / 1_000_000;
+                        $stageStartedAt = hrtime(true);
                         $result = $this->inspect($raw, $normalized, $item, $currentFingerprint);
                         if ((int) ($item['source_duplicate_id_count'] ?? 0) > 1) {
                             $result['findings'][] = $this->finding($normalized, $item, 'DUPLICATE_QUESTION_ID', 'STRUCTURAL_INTEGRITY', 'CRITICAL', 'AUTOMATED_CONFIRMED_DEFECT', 'Duplicate question ID', 'The canonical inventory contains this ID ' . (int) $item['source_duplicate_id_count'] . ' times.', 'Question IDs must uniquely identify one item for review and learner history.', true);
                             $result['automated_finding_ids'][] = $result['findings'][array_key_last($result['findings'])]['id'];
                             $result['confirmed_defect'] = true;
                         }
+                        $profile['rule_execution_ms'] += (hrtime(true) - $stageStartedAt) / 1_000_000;
+                        $stageStartedAt = hrtime(true);
                         $old = $records[$item['audit_record_id']] ?? null;
                         $record = $this->makeAuditRecord($result, $item, $run, $old);
                         $records[$record['id']] = $record;
@@ -482,10 +602,11 @@ final class QuestionAuditService
                             $finding = $this->upsertFinding($candidate, $findings[$candidate['id']] ?? null, $currentFingerprint);
                             $findings[$finding['id']] = $finding;
                         }
-                        $this->markMissingOldFindingsStale($findings, $item['audit_record_id'], array_column($result['findings'], 'id'), $currentFingerprint);
+                        $this->markMissingOldFindingsStale($findings, $item['audit_record_id'], array_column($result['findings'], 'id'), $currentFingerprint, $findingIdsByRecord[$item['audit_record_id']] ?? []);
                         $items[$index]['data_status'] = 'DONE';
                         $items[$index]['content_fingerprint'] = $currentFingerprint;
                         $run['processed']++;
+                        $profile['finding_reconciliation_ms'] += (hrtime(true) - $stageStartedAt) / 1_000_000;
                     } catch (\Throwable $exception) {
                         $items[$index]['data_status'] = 'FAILED';
                         $items[$index]['failure'] = $this->text($exception->getMessage(), 180);
@@ -493,33 +614,75 @@ final class QuestionAuditService
                         $run['failure_reasons'][] = ['question_id' => (string) ($item['question_id'] ?? ''), 'reason' => $items[$index]['failure']];
                     }
                 }
-                $this->storage->replace(self::RECORDS, array_values($records));
-                $this->storage->replace(self::FINDINGS, array_values($findings));
+                $profile['historical_findings_load_ms'] = $this->historicalFindingLoadMilliseconds;
+                $stageStartedAt = hrtime(true);
+                $this->upsertRows(self::RECORDS, array_values($records));
+                $profile['record_persistence_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $stageStartedAt = hrtime(true);
+                $this->upsertRows(self::FINDINGS, array_values($findings));
                 $this->findingCache = null;
+                $profile['finding_cache_invalidations']++;
+                $profile['finding_persistence_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
                 // The queue status is the durable checkpoint: persist it only
                 // after the corresponding audit records and findings.
+                $stageStartedAt = hrtime(true);
                 $this->storage->replace(self::ITEMS, array_values($items));
                 $run['stage'] = 'STRUCTURAL_AND_QUALITY_CHECKS';
                 $run['last_checkpoint_at'] = gmdate(DATE_ATOM);
                 $this->upsert(self::RUNS, $run);
-                return $this->runProgress($run);
+                $profile['checkpoint_persistence_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                return $this->profiledRunProgress($run, $profile, $startedAt);
             }
+            $stageStartedAt = hrtime(true);
             $duplicatePending = [];
             foreach ($items as $index => $item) {
                 if (is_array($item) && ($item['run_id'] ?? '') === ($run['run_id'] ?? '') && ($item['duplicate_status'] ?? '') === 'PENDING' && ($item['data_status'] ?? '') === 'DONE') {
                     $duplicatePending[$index] = $item;
-                    if (count($duplicatePending) >= max(100, min(1000, $limit * 2))) break;
+                    if (count($duplicatePending) >= max(100, min(500, $limit))) break;
                 }
             }
+            $profile['duplicate_queue_scan_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
             if ($duplicatePending !== []) {
-                $records = $this->indexById($this->storage->all(self::RECORDS));
-                $findings = $this->indexById($this->storage->all(self::FINDINGS));
-                $runRecordIds = array_fill_keys(array_map(static fn(array $item): string => (string) $item['audit_record_id'], array_filter($items, static fn(mixed $item): bool => is_array($item) && ($item['run_id'] ?? '') === ($run['run_id'] ?? '') && ($item['data_status'] ?? '') === 'DONE')), true);
-                $duplicateIndex = $this->duplicateIndex($records, $runRecordIds);
+                $stageStartedAt = hrtime(true);
+                $duplicateFields = array_fill_keys([
+                    'id', 'audit_status', 'audit_version', 'exact_question_hash', 'normalized_choice_hash',
+                    'choice_order_signature', 'normalized_answer', 'explanation_hash', 'normalized_stem',
+                    'question_id', 'source', 'board_id', 'subject_id',
+                    'topic_id', 'approval_state', 'content_fingerprint', 'question_key',
+                ], true);
+                $records = [];
+                foreach ($this->iterAuditRecords() as $record) {
+                    $id = is_scalar($record['id'] ?? null) ? (string) $record['id'] : '';
+                    if ($id !== '') $records[$id] = array_intersect_key($record, $duplicateFields);
+                }
+                $profile['record_stream_load_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $stageStartedAt = hrtime(true);
+                $duplicateIndex = $this->duplicateIndex($records);
+                $profile['duplicate_candidate_index_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $profile['duplicate_rule_execution_ms'] = 0.0;
+                $candidateLists = [];
+                $candidateIds = [];
                 foreach ($duplicatePending as $index => $item) {
-                    $record = $records[$item['audit_record_id']] ?? null;
+                    $record = $records[(string) $item['audit_record_id']] ?? null;
                     if (is_array($record)) {
-                        foreach ($this->duplicateFindingsFor($record, $duplicateIndex, $records) as $candidate) {
+                        $stageStartedAt = hrtime(true);
+                        $candidateLists[$index] = $this->duplicateFindingsFor($record, $duplicateIndex, $records);
+                        foreach ($candidateLists[$index] as $candidate) $candidateIds[] = (string) $candidate['id'];
+                        $profile['duplicate_rule_execution_ms'] += (hrtime(true) - $stageStartedAt) / 1_000_000;
+                    }
+                }
+                $stageStartedAt = hrtime(true);
+                $fullRecords = $this->findRowsById(self::RECORDS, array_map(static fn(array $item): string => (string) $item['audit_record_id'], array_values($duplicatePending)));
+                $profile['duplicate_batch_record_load_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $stageStartedAt = hrtime(true);
+                $findings = $this->findRowsById(self::FINDINGS, array_values(array_unique($candidateIds)));
+                $profile['duplicate_finding_load_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $updatedRecords = [];
+                foreach ($duplicatePending as $index => $item) {
+                    $recordId = (string) $item['audit_record_id'];
+                    $record = $fullRecords[$recordId] ?? null;
+                    if (is_array($record)) {
+                        foreach ($candidateLists[$index] ?? [] as $candidate) {
                             $finding = $this->upsertFinding($candidate, $findings[$candidate['id']] ?? null, (string) $record['content_fingerprint']);
                             $findings[$finding['id']] = $finding;
                             $record['automated_findings'] = array_values(array_unique(array_merge((array) ($record['automated_findings'] ?? []), [$finding['id']])));
@@ -534,20 +697,28 @@ final class QuestionAuditService
                         unset($check);
                         $record['coverage_checks'] = $coverageChecks;
                         $record['duplicate_check_status'] = 'CHECKED';
-                        $records[$record['id']] = $record;
+                        $updatedRecords[$recordId] = $record;
                     }
                     $items[$index]['duplicate_status'] = 'DONE';
                     $run['duplicate_processed']++;
                 }
-                $this->storage->replace(self::RECORDS, array_values($records));
-                $this->storage->replace(self::FINDINGS, array_values($findings));
+                $stageStartedAt = hrtime(true);
+                $this->upsertRows(self::RECORDS, array_values($updatedRecords));
+                $profile['record_persistence_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $stageStartedAt = hrtime(true);
+                $this->upsertRows(self::FINDINGS, array_values($findings));
                 $this->findingCache = null;
+                $profile['finding_cache_invalidations']++;
+                $profile['finding_persistence_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                $stageStartedAt = hrtime(true);
                 $this->storage->replace(self::ITEMS, array_values($items));
                 $run['stage'] = 'DUPLICATE_AND_SIMILARITY_CHECKS';
                 $run['last_checkpoint_at'] = gmdate(DATE_ATOM);
                 $this->upsert(self::RUNS, $run);
-                return $this->runProgress($run);
+                $profile['checkpoint_persistence_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+                return $this->profiledRunProgress($run, $profile, $startedAt);
             }
+            $stageStartedAt = hrtime(true);
             $done = 0;
             foreach ($items as $item) if (is_array($item) && ($item['run_id'] ?? '') === ($run['run_id'] ?? '') && in_array($item['data_status'] ?? '', ['DONE', 'FAILED'], true)) $done++;
             if ($done !== (int) ($run['scope_total'] ?? 0)) {
@@ -569,8 +740,20 @@ final class QuestionAuditService
             $historyRun = $run;
             $historyRun['id'] = (string) $run['run_id'];
             $this->upsert(self::RUNS, $historyRun);
-            return $this->runProgress($run);
+            $profile['completion_reconciliation_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+            return $this->profiledRunProgress($run, $profile, $startedAt);
         });
+    }
+
+    /** @param array<string,float|int> $profile @return array<string,mixed> */
+    private function profiledRunProgress(array $run, array $profile, int $startedAt): array
+    {
+        $profile['historical_findings_load_ms'] = $this->historicalFindingLoadMilliseconds;
+        $profile['lock_wait_ms'] = $this->lastLockWaitMilliseconds;
+        $profile['process_batch_ms'] = (hrtime(true) - $startedAt) / 1_000_000;
+        $profile['peak_memory_bytes'] = memory_get_peak_usage(true);
+        $this->lastProcessMetrics = $profile;
+        return $this->runProgress($run);
     }
 
     public function cancelRun(): array
@@ -605,13 +788,22 @@ final class QuestionAuditService
             // Scan the canonical collection once per request and retain only
             // the requested rows. Calling where() once per ID rescans the
             // complete question bank for every item in a batch.
-            $sourceRows = array_values(array_filter($this->storage->all('questions'), 'is_array'));
-            $matchesById = [];
+            $sourceRows = [];
+            $matchesById = null;
             if ($canonicalItemsById !== []) {
-                $wantedIds = array_fill_keys(array_keys($canonicalItemsById), true);
-                foreach ($sourceRows as $row) {
-                    $rowId = is_scalar($row['id'] ?? null) ? (string) $row['id'] : '';
-                    if ($rowId !== '' && isset($wantedIds[$rowId])) $matchesById[$rowId][] = $row;
+                if (method_exists($this->storage, 'findManyById')) {
+                    $matchesById = $this->storage->findManyById('questions', array_keys($canonicalItemsById));
+                }
+                if ($matchesById === null) {
+                    // A missing/stale sidecar index keeps the compatible JSON full-scan path.
+                    $sourceRows = $this->storage->all('questions');
+                    $wantedIds = array_fill_keys(array_keys($canonicalItemsById), true);
+                    $matchesById = [];
+                    foreach ($sourceRows as $row) {
+                        if (!is_array($row)) continue;
+                        $rowId = is_scalar($row['id'] ?? null) ? (string) $row['id'] : '';
+                        if ($rowId !== '' && isset($wantedIds[$rowId])) $matchesById[$rowId][] = $row;
+                    }
                 }
             }
             foreach ($canonicalItemsById as $questionId => $batchItems) {
@@ -622,6 +814,7 @@ final class QuestionAuditService
                     if (is_array($matches[$ordinal] ?? null)) $canonical[(int) $item['source_index']] = $matches[$ordinal];
                 }
             }
+            if ($canonicalFallbackIndexes !== [] && $sourceRows === []) $sourceRows = $this->storage->all('questions');
             foreach (array_keys($canonicalFallbackIndexes) as $sourceIndex) if (is_array($sourceRows[$sourceIndex] ?? null)) $canonical[$sourceIndex] = $sourceRows[$sourceIndex];
         }
         $proposals = [];
@@ -699,7 +892,7 @@ final class QuestionAuditService
         $page = max(1, (int) (filter_var($input['question_page'] ?? 1, FILTER_VALIDATE_INT) ?: 1));
         $perPage = max(10, min(self::MAX_PAGE_SIZE, (int) (filter_var($input['question_per_page'] ?? 50, FILTER_VALIDATE_INT) ?: 50)));
         $verificationState = strtoupper($this->text($input['verification_state'] ?? '', 80));
-        $allowedStates = ['AUTOMATED_CONFIRMED_DEFECT', 'HEURISTIC_REVIEW_CUE', 'SOURCE_VERIFICATION_REQUIRED', 'SOURCE_CHECK_COMPLETED', 'QUALIFIED_REVIEW_REQUIRED', 'HUMAN_VERIFIED', 'NO_AUTOMATED_FINDING', 'NOT_AUDITED', 'STALE'];
+        $allowedStates = ['AUTOMATED_CONFIRMED_DEFECT', 'HEURISTIC_REVIEW_CUE', 'SOURCE_VERIFICATION_REQUIRED', 'SOURCE_CHECK_COMPLETED', 'QUALIFIED_REVIEW_REQUIRED', 'HUMAN_VERIFIED', 'NO_AUTOMATED_FINDING', 'ACADEMIC_INVESTIGATION_RECORDED', 'NOT_AUDITED', 'STALE'];
         if (!in_array($verificationState, $allowedStates, true)) $verificationState = '';
         $filters = [
             'board' => $this->text($input['question_board'] ?? '', 100),
@@ -711,6 +904,7 @@ final class QuestionAuditService
         ];
         $inventory = $this->inventory();
         $records = $this->indexById($this->storage->all(self::RECORDS));
+        $reviewStates = $this->indexById($this->storage->all(self::REVIEWS));
         $rows = [];
         foreach ($inventory['items'] as $item) {
             if ($filters['board'] !== '' && strcasecmp((string) $item['board_id'], $filters['board']) !== 0) continue;
@@ -733,6 +927,8 @@ final class QuestionAuditService
                 if (!empty($record['human_verified'])) $states[] = 'HUMAN_VERIFIED';
                 if (empty($record['automated_findings'])) $states[] = 'NO_AUTOMATED_FINDING';
             }
+            $investigations = (array) ($reviewStates[(string) $item['question_key']]['academic_investigations'] ?? []);
+            if ($investigations !== []) $states[] = 'ACADEMIC_INVESTIGATION_RECORDED';
             if ($filters['verification_state'] !== '' && !in_array($filters['verification_state'], $states, true)) continue;
             $rows[] = [
                 'question_id' => (string) $item['question_id'], 'question_key' => (string) $item['question_key'],
@@ -742,6 +938,7 @@ final class QuestionAuditService
                 'proposal_revision_count' => (int) ($item['proposal_revision_count'] ?? 0),
                 'audit_status' => $current ? 'CURRENT' : (is_array($record) ? 'STALE' : 'NOT_AUDITED'),
                 'verification_states' => $states, 'finding_count' => count((array) ($record['finding_ids'] ?? [])),
+                'investigation_count' => count($investigations),
             ];
         }
         usort($rows, static fn(array $a, array $b): int => [$a['board_id'], $a['subject_id'], $a['question_id'], $a['source']] <=> [$b['board_id'], $b['subject_id'], $b['question_id'], $b['source']]);
@@ -817,7 +1014,7 @@ final class QuestionAuditService
             self::RUNS, self::ITEMS, self::RECORDS, self::FINDINGS, self::REVIEWS,
         ]);
         $cacheName = 'question-audit-detail-' . substr(hash('sha256', $source . "\0" . trim($questionId) . "\0" . trim($questionKey)), 0, 48);
-        $cacheVersion = self::RULE_VERSION . '-question-detail-v1';
+        $cacheVersion = self::RULE_VERSION . '-question-detail-v2';
         $cacheable = in_array((string) (App::config('database', [])['driver'] ?? 'json'), ['json', 'sqlite'], true);
         if ($cacheable) {
             $cachedDetail = RepositorySnapshotCache::load($cacheName, $cacheSources, $cacheVersion);
@@ -891,6 +1088,115 @@ final class QuestionAuditService
         ];
         if ($cacheable) RepositorySnapshotCache::store($cacheName, $cacheSources, $cacheVersion, $detail, 'question-audit-detail-');
         return $detail;
+    }
+
+    /**
+     * Save question-specific investigation evidence without changing canonical
+     * content or granting human verification, source approval, or proposal approval.
+     *
+     * @param array<string,mixed> $input
+     * @return array<string,mixed>
+     */
+    public function recordAcademicInvestigation(string $questionKey, string $actor, array $input): array
+    {
+        return $this->withLock(function () use ($questionKey, $actor, $input): array {
+            $questionKey = trim($questionKey);
+            if (!str_starts_with($questionKey, 'CANONICAL:') && !str_starts_with($questionKey, 'PENDING_PROPOSAL:')) {
+                throw new RuntimeException('INVESTIGATION_QUESTION_KEY_INVALID');
+            }
+            $record = $this->storage->find(self::RECORDS, $this->auditRecordId($questionKey));
+            if (!is_array($record)) throw new RuntimeException('QUESTION_AUDIT_RECORD_NOT_FOUND');
+
+            $classification = strtoupper(trim((string) ($input['classification'] ?? '')));
+            $classifications = [
+                'SUPPORTED_BY_REPRODUCIBLE_CALCULATION', 'SUPPORTED_BY_ACCESSED_SOURCE',
+                'CONFIRMED_INTERNAL_INCONSISTENCY', 'POTENTIAL_ACADEMIC_ERROR',
+                'AMBIGUOUS_OR_INCOMPLETE_QUESTION', 'OUTDATED_INFORMATION_SUSPECTED',
+                'DUPLICATE_OR_REDUNDANT', 'FALSE_POSITIVE_AUDIT_FINDING',
+                'SOURCE_VERIFICATION_INCOMPLETE', 'QUALIFIED_REVIEW_REQUIRED',
+            ];
+            if (!in_array($classification, $classifications, true)) throw new RuntimeException('INVESTIGATION_CLASSIFICATION_INVALID');
+            $method = strtoupper(trim((string) ($input['method'] ?? 'CONTENT_INSPECTION')));
+            $methods = ['CONTENT_INSPECTION', 'REPRODUCIBLE_CALCULATION', 'CONDITIONAL_CALCULATION', 'AUTHORITATIVE_SOURCE', 'DUPLICATE_CONTENT_COMPARISON'];
+            if (!in_array($method, $methods, true)) throw new RuntimeException('INVESTIGATION_METHOD_INVALID');
+            $summary = $this->text($input['evidence_summary'] ?? '', 2400);
+            $uncertainty = $this->text($input['remaining_uncertainty'] ?? '', 1200);
+            $investigationKey = $this->text($input['investigation_key'] ?? '', 180);
+            if ($investigationKey === '') $investigationKey = 'recorded-' . bin2hex(random_bytes(12));
+            if ($summary === '' || $uncertainty === '') throw new RuntimeException('INVESTIGATION_EVIDENCE_INCOMPLETE');
+            $calculation = $this->text($input['calculation'] ?? '', 2400);
+            if (in_array($method, ['REPRODUCIBLE_CALCULATION', 'CONDITIONAL_CALCULATION'], true) && mb_strlen($calculation) < 20) {
+                throw new RuntimeException('INVESTIGATION_CALCULATION_DETAILS_REQUIRED');
+            }
+            $sources = [];
+            foreach (array_slice((array) ($input['sources'] ?? []), 0, 5) as $source) {
+                if (!is_array($source)) continue;
+                $title = $this->text($source['title'] ?? '', 240);
+                $authority = $this->text($source['authority'] ?? '', 200);
+                $url = $this->text($source['url'] ?? '', 800);
+                $documentId = $this->text($source['document_id'] ?? '', 180);
+                $locator = $this->text($source['locator'] ?? '', 240);
+                $edition = $this->text($source['edition'] ?? '', 160);
+                $publicationDate = $this->text($source['publication_or_effective_date'] ?? '', 80);
+                $accessedAt = $this->text($source['accessed_at'] ?? '', 40);
+                if ($title === '' || $authority === '' || ($url === '' && $documentId === '') || $locator === '' || $edition === '') {
+                    throw new RuntimeException('INVESTIGATION_SOURCE_DETAILS_REQUIRED');
+                }
+                if ($url !== '' && (!in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['http', 'https'], true) || parse_url($url, PHP_URL_HOST) === null)) {
+                    throw new RuntimeException('INVESTIGATION_SOURCE_URL_INVALID');
+                }
+                if (preg_match('/\A\d{4}-\d{2}-\d{2}\z/', $accessedAt) !== 1
+                    || !checkdate((int) substr($accessedAt, 5, 2), (int) substr($accessedAt, 8, 2), (int) substr($accessedAt, 0, 4))) throw new RuntimeException('INVESTIGATION_SOURCE_ACCESS_DATE_REQUIRED');
+                if ($publicationDate !== '' && preg_match('/\A(?:\d{4}(?:-\d{2}-\d{2})?|effective .+)\z/i', $publicationDate) !== 1) {
+                    throw new RuntimeException('INVESTIGATION_SOURCE_PUBLICATION_DATE_INVALID');
+                }
+                $sources[] = ['title' => $title, 'authority' => $authority, 'url' => $url, 'document_id' => $documentId, 'locator' => $locator, 'edition' => $edition, 'publication_or_effective_date' => $publicationDate, 'accessed_at' => $accessedAt];
+            }
+            if ($method === 'AUTHORITATIVE_SOURCE' && $sources === []) throw new RuntimeException('INVESTIGATION_SOURCE_DETAILS_REQUIRED');
+            $duplicateGroup = $this->text($input['duplicate_group'] ?? '', 160);
+            $relatedIds = array_values(array_unique(array_slice(array_filter(array_map(
+                fn (mixed $id): string => $this->text($id, 120),
+                (array) ($input['related_question_ids'] ?? [])
+            ), static fn(string $id): bool => $id !== ''), 0, 100)));
+            if ($method === 'DUPLICATE_CONTENT_COMPARISON' && ($duplicateGroup === '' || $relatedIds === [])) {
+                throw new RuntimeException('INVESTIGATION_DUPLICATE_GROUP_DETAILS_REQUIRED');
+            }
+
+            $entryId = 'academic-investigation-' . substr(hash('sha256', $questionKey . "\0" . $investigationKey), 0, 40);
+            $entry = [
+                'id' => $entryId, 'investigation_key' => $investigationKey,
+                'question_key' => $questionKey, 'question_id' => substr($questionKey, strpos($questionKey, ':') + 1),
+                'board_id' => (string) ($record['board_id'] ?? ''), 'subject_id' => (string) ($record['subject_id'] ?? ''),
+                'classification' => $classification, 'method' => $method,
+                'evidence_summary' => $summary, 'calculation' => $calculation,
+                'sources' => $sources, 'duplicate_group' => $duplicateGroup,
+                'related_question_ids' => $relatedIds,
+                'remaining_uncertainty' => $uncertainty,
+                'required_reviewer_qualification' => $this->text($input['required_reviewer_qualification'] ?? 'Qualified subject reviewer', 240),
+                'investigator_id' => $this->text($actor, 120),
+                'investigator_type' => 'INVESTIGATION_RECORD_ONLY',
+                'batch' => (int) ($input['batch'] ?? 0),
+                'human_verified' => false, 'approval_status' => 'NOT_APPROVED',
+                'recorded_at' => gmdate(DATE_ATOM),
+            ];
+            $review = $this->storage->find(self::REVIEWS, $questionKey) ?? ['id' => $questionKey, 'notes' => [], 'history' => []];
+            $entries = array_values(array_filter((array) ($review['academic_investigations'] ?? []), 'is_array'));
+            foreach ($entries as $existing) {
+                if (($existing['id'] ?? '') !== $entryId) continue;
+                $comparison = $existing;
+                unset($comparison['recorded_at']);
+                $candidate = $entry;
+                unset($candidate['recorded_at']);
+                if ($comparison === $candidate) return $existing;
+                throw new RuntimeException('INVESTIGATION_KEY_ALREADY_RECORDED');
+            }
+            $entries[] = $entry;
+            $review['academic_investigations'] = $entries;
+            $review['academic_investigation_status'] = 'EVIDENCE_RECORDED_UNVERIFIED';
+            $review['updated_at'] = $entry['recorded_at'];
+            $this->upsert(self::REVIEWS, $review);
+            return $entry;
+        });
     }
 
     /** Reviewer state and reasoned decisions are stored separately from question content. */
@@ -1025,9 +1331,12 @@ final class QuestionAuditService
      */
     public function createCorrectionProposal(string $questionId, string $actor, array $input): array
     {
-        $inventory = $this->inventory(true);
-        if (($inventory['duplicate_ids'][trim($questionId)] ?? 0) > 1) throw new RuntimeException('DUPLICATE_CANONICAL_ID_REQUIRES_TECHNICAL_REPAIR');
-        $original = $this->findById($inventory['canonical_records'], trim($questionId), 'CANONICAL');
+        $originals = array_values(array_filter(
+            $this->storage->where('questions', ['id' => trim($questionId)]),
+            'is_array'
+        ));
+        if (count($originals) > 1) throw new RuntimeException('DUPLICATE_CANONICAL_ID_REQUIRES_TECHNICAL_REPAIR');
+        $original = $originals[0] ?? null;
         if (!is_array($original)) throw new RuntimeException('CANONICAL_QUESTION_NOT_FOUND');
         $reason = $this->text($input['reason'] ?? '', 1200);
         if (mb_strlen($reason) < 20) throw new RuntimeException('CORRECTION_JUSTIFICATION_REQUIRED');
@@ -1299,7 +1608,10 @@ final class QuestionAuditService
         if ($studyCoverage['status'] === 'NO_PUBLISHED_SUPPORTING_CONTENT') $add('THIN_STUDY_CONTENT_COVERAGE', 'COVERAGE_OBSERVATION', 'INFORMATIONAL', 'QUALIFIED_REVIEW_REQUIRED', 'Published study-content coverage is absent for this board and subject', $studyCoverage['evidence'], 'Review the historical study-content coverage concern and compare it with the current examination blueprint. A coverage gap does not prove any question is academically wrong.');
         // Lack of human academic verification remains an explicit record status,
         // not a question defect or one generic finding per inventoried item.
-        foreach ($this->historicalFlags((string) $q['board_id'], (string) $q['question_id']) as $flag) {
+        $historicalStartedAt = hrtime(true);
+        $historicalFlags = $this->historicalFlags((string) $q['board_id'], (string) $q['question_id']);
+        $this->historicalFindingLoadMilliseconds += (hrtime(true) - $historicalStartedAt) / 1_000_000;
+        foreach ($historicalFlags as $flag) {
             $findings[] = $this->finding($q, $queueItem, (string) $flag['code'], 'ACADEMIC_SCOPE', 'MEDIUM', 'QUALIFIED_REVIEW_REQUIRED', (string) $flag['code'], (string) $flag['attribution'], 'This historical concern remains open until a qualified reviewer records evidence and a decision.', false);
         }
         $exactQuestionHash = hash('sha256', self::normalizeText($stem) . "\0" . implode("\0", $choiceTexts));
@@ -1324,6 +1636,7 @@ final class QuestionAuditService
             'normalized_choice_hash' => $normalizedChoiceHash, 'choice_order_signature' => $choiceOrderSignature,
             'explanation_hash' => $explanationHash,
             'normalized_answer' => $normalizedAnswer,
+            'historical_review_flags' => $historicalFlags,
             'automated_finding_ids' => $automatedIds, 'confirmed_defect' => $confirmed,
             'source_required' => $sourceRequired, 'quality_cue' => $qualityCue,
         ];
@@ -1391,7 +1704,7 @@ final class QuestionAuditService
             'exact_question_hash' => $result['exact_question_hash'], 'normalized_choice_hash' => $result['normalized_choice_hash'],
             'choice_order_signature' => $result['choice_order_signature'],
             'explanation_hash' => $result['explanation_hash'], 'normalized_answer' => $result['normalized_answer'],
-            'historical_review_flags' => $this->historicalFlags((string) $q['board_id'], (string) $q['question_id']),
+            'historical_review_flags' => $result['historical_review_flags'] ?? [],
             'history' => array_slice($history, -10), 'stale_at' => null,
         ];
     }
@@ -1419,38 +1732,39 @@ final class QuestionAuditService
         return $new;
     }
 
-    private function markMissingOldFindingsStale(array &$findings, string $recordId, array $foundIds, string $fingerprint): void
+    private function markMissingOldFindingsStale(array &$findings, string $recordId, array $foundIds, string $fingerprint, array $candidateFindingIds = []): void
     {
         $found = array_fill_keys($foundIds, true);
-        foreach ($findings as $id => &$finding) {
+        foreach ($candidateFindingIds as $id) {
+            if (!isset($findings[$id])) continue;
+            $finding = $findings[$id];
             if (!is_array($finding) || ($finding['audit_record_id'] ?? '') !== $recordId || isset($found[$id]) || in_array($finding['status'] ?? '', ['RESOLVED', 'DISMISSED'], true)) continue;
             if (($finding['content_fingerprint'] ?? '') !== $fingerprint) {
                 $finding['stale_from_status'] = (string) ($finding['status'] ?? 'OPEN');
                 $finding['stale_reason'] = 'CONTENT_CHANGED';
                 $finding['status'] = 'STALE';
                 $finding['stale_at'] = gmdate(DATE_ATOM);
+                $findings[$id] = $finding;
             }
         }
-        unset($finding);
     }
 
-    /** @param array<string,array<string,mixed>> $records @param array<string,true> $runRecordIds */
-    private function duplicateIndex(array $records, array $runRecordIds): array
+    /** @param array<string,array<string,mixed>> $records */
+    private function duplicateIndex(array $records): array
     {
-        $exact = $choice = $explanations = $tokens = $docFreq = $inverted = [];
+        $exact = $choice = $explanations = $docFreq = $inverted = [];
         foreach ($records as $id => $record) {
             if (($record['audit_status'] ?? '') !== 'CURRENT' || ($record['audit_version'] ?? '') !== self::RULE_VERSION) continue;
             $exact[(string) ($record['exact_question_hash'] ?? '')][] = $id;
             $choice[(string) ($record['normalized_choice_hash'] ?? '')][] = $id;
             $explanations[(string) ($record['explanation_hash'] ?? '')][] = $id;
             $wordTokens = $this->tokenSet((string) ($record['normalized_stem'] ?? ''));
-            $tokens[$id] = $wordTokens;
             foreach ($wordTokens as $token) {
                 $docFreq[$token] = ($docFreq[$token] ?? 0) + 1;
                 $inverted[$token][] = $id;
             }
         }
-        return ['exact' => $exact, 'choice' => $choice, 'explanations' => $explanations, 'tokens' => $tokens, 'doc_freq' => $docFreq, 'inverted' => $inverted];
+        return ['exact' => $exact, 'choice' => $choice, 'explanations' => $explanations, 'doc_freq' => $docFreq, 'inverted' => $inverted];
     }
 
     private function duplicateFindingsFor(array $record, array $index, array $records): array
@@ -1485,7 +1799,7 @@ final class QuestionAuditService
         if ($explanationHash !== hash('sha256', '') && $repeatGroup !== []) {
             $out[] = $this->finding($q, $item, 'REPEATED_EXPLANATION', 'DUPLICATE_SIMILARITY', 'LOW', 'HEURISTIC_REVIEW_CUE', 'Repeated explanation text', 'The same normalized explanation appears in ' . count($repeatGroup) . ' other audited record(s).', 'Shared explanations may be appropriate for shared concepts; inspect the questions before treating this as duplication.', false);
         }
-        $ownTokens = $index['tokens'][$id] ?? [];
+        $ownTokens = $this->tokenSet((string) ($record['normalized_stem'] ?? ''));
         $candidateIds = [];
         $usableTokens = array_values(array_filter($ownTokens, static fn(string $token): bool => $token !== '' && strlen($token) >= 5));
         usort($usableTokens, static fn(string $a, string $b): int => ($index['doc_freq'][$a] ?? 999999) <=> ($index['doc_freq'][$b] ?? 999999));
@@ -1500,7 +1814,7 @@ final class QuestionAuditService
         }
         foreach (array_slice(array_keys($candidateIds), 0, 160) as $candidateId) {
             if (strcmp($id, (string) $candidateId) >= 0) continue;
-            $peerTokens = $index['tokens'][$candidateId] ?? [];
+            $peerTokens = $this->tokenSet((string) ($records[$candidateId]['normalized_stem'] ?? ''));
             $intersection = count(array_intersect($ownTokens, $peerTokens));
             $union = count(array_unique(array_merge($ownTokens, $peerTokens)));
             if ($union < 5 || $intersection / $union < 0.82) continue;
@@ -1515,29 +1829,28 @@ final class QuestionAuditService
     {
         if ($this->inventoryCache !== null && (!$withRecords || isset($this->inventoryCache['canonical_records']))) return $this->inventoryCache;
         try {
-            $canonical = array_values(array_filter($this->storage->all('questions'), 'is_array'));
+            $canonical = $this->storage->all('questions');
             $proposals = array_values(array_filter(AcademicReviewProposalService::all(), 'is_array'));
             $items = [];
             $allIds = [];
-            $canonicalNormalized = [];
             $proposalAuditRecords = [];
-            foreach ($canonical as $raw) {
-                $q = self::normalizeQuestion($raw, 'CANONICAL');
-                $canonicalNormalized[] = $q;
-                if ($q['question_id'] !== '') $allIds[$q['question_id']] = ($allIds[$q['question_id']] ?? 0) + 1;
-            }
-            $duplicateOrdinals = [];
             foreach ($canonical as $index => $raw) {
-                $q = $canonicalNormalized[$index];
+                if (!is_array($raw)) continue;
+                $q = self::normalizeQuestion($raw, 'CANONICAL');
+                if ($q['question_id'] !== '') $allIds[$q['question_id']] = ($allIds[$q['question_id']] ?? 0) + 1;
                 $questionId = $q['question_id'];
                 $baseKey = 'CANONICAL:' . ($questionId !== '' ? $questionId : 'missing-' . $index);
-                if ($questionId !== '' && ($allIds[$questionId] ?? 0) > 1) {
-                    $duplicateOrdinals[$questionId] = ($duplicateOrdinals[$questionId] ?? 0) + 1;
-                    $key = $baseKey . '#DUPLICATE:' . $duplicateOrdinals[$questionId];
-                } else {
-                    $key = $baseKey;
-                }
-                $items[] = ['source' => 'CANONICAL', 'source_index' => $index, 'question_id' => $questionId, 'question_key' => $key, 'audit_record_id' => $this->auditRecordId($key), 'board_id' => $q['board_id'], 'subject_id' => $q['subject_id'], 'topic_id' => $q['topic_id'], 'approval_state' => $q['approval_state'], 'content_fingerprint' => $this->fingerprint($raw, 'CANONICAL')];
+                $items[] = ['source' => 'CANONICAL', 'source_index' => $index, 'question_id' => $questionId, 'question_key' => $baseKey, 'audit_record_id' => $this->auditRecordId($baseKey), 'board_id' => $q['board_id'], 'subject_id' => $q['subject_id'], 'topic_id' => $q['topic_id'], 'approval_state' => $q['approval_state'], 'content_fingerprint' => $this->fingerprint($raw, 'CANONICAL')];
+            }
+            $canonicalCount = count($items);
+            $duplicateOrdinals = [];
+            for ($index = 0; $index < $canonicalCount; $index++) {
+                $questionId = (string) $items[$index]['question_id'];
+                if ($questionId === '' || ($allIds[$questionId] ?? 0) < 2) continue;
+                $duplicateOrdinals[$questionId] = ($duplicateOrdinals[$questionId] ?? 0) + 1;
+                $key = 'CANONICAL:' . $questionId . '#DUPLICATE:' . $duplicateOrdinals[$questionId];
+                $items[$index]['question_key'] = $key;
+                $items[$index]['audit_record_id'] = $this->auditRecordId($key);
             }
             $proposalWorkflow = new AcademicReviewWorkflowService($this->storage, $proposals);
             $proposalRevisionCount = 0;
@@ -1560,8 +1873,11 @@ final class QuestionAuditService
                 $proposalAuditRecords[$index] = $raw;
             }
             $fingerprint = hash('sha256', json_encode(array_column($items, 'content_fingerprint'), JSON_THROW_ON_ERROR));
-            $result = ['items' => $items, 'canonical_count' => count($canonical), 'proposal_count' => count($proposals), 'proposal_revision_count' => $proposalRevisionCount, 'proposal_workflow_states' => $proposalWorkflowStates, 'inventory_fingerprint' => $fingerprint, 'error' => '', 'duplicate_ids' => array_filter($allIds, static fn(int $count): bool => $count > 1)];
-            if ($withRecords) { $result['canonical_records'] = $canonical; $result['proposal_records'] = $proposalAuditRecords; }
+            $result = ['items' => $items, 'canonical_count' => $canonicalCount, 'proposal_count' => count($proposals), 'proposal_revision_count' => $proposalRevisionCount, 'proposal_workflow_states' => $proposalWorkflowStates, 'inventory_fingerprint' => $fingerprint, 'error' => '', 'duplicate_ids' => array_filter($allIds, static fn(int $count): bool => $count > 1)];
+            if ($withRecords) {
+                $result['canonical_records'] = array_values(array_filter($canonical, 'is_array'));
+                $result['proposal_records'] = $proposalAuditRecords;
+            }
             return $this->inventoryCache = $result;
         } catch (\Throwable $exception) {
             return $this->inventoryCache = ['items' => [], 'canonical_count' => 0, 'proposal_count' => 0, 'proposal_revision_count' => 0, 'proposal_workflow_states' => [], 'inventory_fingerprint' => '', 'error' => $this->text($exception->getMessage(), 180), 'duplicate_ids' => []] + ($withRecords ? ['canonical_records' => [], 'proposal_records' => []] : []);
@@ -1786,6 +2102,88 @@ final class QuestionAuditService
         return true;
     }
 
+    /** @param list<string> $ids @return array<string,array<string,mixed>> */
+    private function findRowsById(string $collection, array $ids): array
+    {
+        $wanted = array_fill_keys(array_values(array_unique(array_map('strval', $ids))), true);
+        if ($wanted === []) return [];
+        if (method_exists($this->storage, 'findManyById')) {
+            $matches = $this->storage->findManyById($collection, array_keys($wanted));
+            if (is_array($matches)) {
+                $rows = [];
+                foreach ($matches as $id => $records) {
+                    foreach ((array) $records as $record) {
+                        if (is_array($record) && isset($wanted[(string) ($record['id'] ?? '')])) {
+                            $rows[(string) $record['id']] ??= $record;
+                        }
+                    }
+                }
+                return $rows;
+            }
+        }
+        $rows = [];
+        $source = method_exists($this->storage, 'iterate') ? $this->storage->iterate($collection) : $this->storage->all($collection);
+        foreach ($source as $record) {
+            $id = is_array($record) && is_scalar($record['id'] ?? null) ? (string) $record['id'] : '';
+            if ($id !== '' && isset($wanted[$id])) $rows[$id] ??= $record;
+        }
+        return $rows;
+    }
+
+    /** @param list<string> $recordIds @return array{array<string,array<string,mixed>>,array<string,list<string>>} */
+    private function findingsForAuditRecords(array $recordIds): array
+    {
+        $wanted = array_fill_keys(array_values(array_unique(array_map('strval', $recordIds))), true);
+        $byId = $byRecord = [];
+        if ($wanted === []) return [$byId, $byRecord];
+        if (method_exists($this->storage, 'findManyByField')) {
+            $matches = $this->storage->findManyByField(self::FINDINGS, 'audit_record_id', array_keys($wanted));
+            if (is_array($matches)) {
+                foreach ($matches as $recordId => $findings) {
+                    if (!isset($wanted[(string) $recordId])) continue;
+                    foreach ((array) $findings as $finding) {
+                        if (!is_array($finding) || (string) ($finding['audit_record_id'] ?? '') !== (string) $recordId) continue;
+                        $id = (string) ($finding['id'] ?? '');
+                        if ($id === '') continue;
+                        $byId[$id] = $finding;
+                        $byRecord[(string) $recordId][] = $id;
+                    }
+                }
+                return [$byId, $byRecord];
+            }
+        }
+        $source = method_exists($this->storage, 'iterate') ? $this->storage->iterate(self::FINDINGS) : $this->storage->all(self::FINDINGS);
+        foreach ($source as $finding) {
+            $recordId = is_array($finding) && is_scalar($finding['audit_record_id'] ?? null) ? (string) $finding['audit_record_id'] : '';
+            $id = is_array($finding) && is_scalar($finding['id'] ?? null) ? (string) $finding['id'] : '';
+            if ($recordId !== '' && $id !== '' && isset($wanted[$recordId])) {
+                $byId[$id] = $finding;
+                $byRecord[$recordId][] = $id;
+            }
+        }
+        return [$byId, $byRecord];
+    }
+
+    /** @param list<array<string,mixed>> $rows */
+    private function upsertRows(string $collection, array $rows): void
+    {
+        if ($rows === []) return;
+        if (method_exists($this->storage, 'upsertMany')) {
+            $this->storage->upsertMany($collection, $rows);
+            return;
+        }
+        $existing = $this->indexById($this->storage->all($collection));
+        foreach ($rows as $row) $existing[(string) ($row['id'] ?? '')] = $row;
+        $this->storage->replace($collection, array_values($existing));
+    }
+
+    /** @return \Generator<int,array<string,mixed>> */
+    private function iterAuditRecords(): \Generator
+    {
+        $source = method_exists($this->storage, 'iterate') ? $this->storage->iterate(self::RECORDS) : $this->storage->all(self::RECORDS);
+        foreach ($source as $record) if (is_array($record)) yield $record;
+    }
+
     private function indexById(array $records): array
     {
         $out = [];
@@ -1812,6 +2210,7 @@ final class QuestionAuditService
 
     private function withLock(callable $callback): mixed
     {
+        $lockStartedAt = hrtime(true);
         if ($this->storagePath === '') throw new RuntimeException('AUDIT_STORAGE_UNAVAILABLE');
         if (!is_dir($this->storagePath) && !@mkdir($this->storagePath, 0700, true) && !is_dir($this->storagePath)) throw new RuntimeException('AUDIT_STORAGE_UNAVAILABLE');
         $real = realpath($this->storagePath);
@@ -1824,6 +2223,7 @@ final class QuestionAuditService
             if (is_resource($handle)) fclose($handle);
             throw new RuntimeException('AUDIT_RUN_LOCKED');
         }
+        $this->lastLockWaitMilliseconds = (hrtime(true) - $lockStartedAt) / 1_000_000;
         try { return $callback(); }
         finally { flock($handle, LOCK_UN); fclose($handle); }
     }
@@ -1838,6 +2238,144 @@ final class QuestionAuditService
             if (!in_array($state, ['REJECTED', 'DEFERRED'], true) && empty($workflow['imported'])) $count++;
         }
         return $count;
+    }
+
+    private function approvedCorrectionCount(): int
+    {
+        $count = 0;
+        foreach ($this->storage->all('academic-correction-proposals') as $proposal) {
+            if (!is_array($proposal)) continue;
+            $workflow = $this->storage->find('academic-proposal-workflow', (string) ($proposal['id'] ?? ''));
+            if (($workflow['state'] ?? '') === 'APPROVED' || !empty($workflow['imported'])) $count++;
+        }
+        return $count;
+    }
+
+    /** @param list<array<string,mixed>> $items @param array<string,array<string,mixed>> $boards @param list<array<string,mixed>> $subjects @return array<string,mixed> */
+    private function academicInvestigationProgress(array $items, array &$boards, array &$subjects): array
+    {
+        $location = [];
+        foreach ($items as $item) {
+            $key = (string) ($item['question_key'] ?? '');
+            if ($key !== '') $location[$key] = [(string) ($item['board_id'] ?? 'unknown'), (string) ($item['subject_id'] ?? 'unknown')];
+        }
+        $perQuestion = [];
+        $perGroup = [];
+        $classifications = [];
+        $entryCount = 0;
+        foreach ($this->storage->all(self::REVIEWS) as $review) {
+            if (!is_array($review)) continue;
+            $questionKey = (string) ($review['id'] ?? '');
+            if (!isset($location[$questionKey])) continue;
+            foreach ((array) ($review['academic_investigations'] ?? []) as $entry) {
+                if (!is_array($entry)) continue;
+                $entryCount++;
+                $method = strtoupper((string) ($entry['method'] ?? 'CONTENT_INSPECTION'));
+                $classification = strtoupper((string) ($entry['classification'] ?? ''));
+                $batch = (int) ($entry['batch'] ?? 0);
+                $group = (string) ($entry['duplicate_group'] ?? '');
+                $perQuestion[$questionKey] ??= ['batch781' => false, 'calculated' => false, 'source_checked' => false, 'supported' => false, 'contradicted' => false, 'ambiguous' => false, 'redundant' => false];
+                if ($batch === 781) $perQuestion[$questionKey]['batch781'] = true;
+                if ($method === 'REPRODUCIBLE_CALCULATION' && $classification === 'SUPPORTED_BY_REPRODUCIBLE_CALCULATION') $perQuestion[$questionKey]['calculated'] = true;
+                if ($method === 'AUTHORITATIVE_SOURCE' && !empty($entry['sources'])) $perQuestion[$questionKey]['source_checked'] = true;
+                if (in_array($classification, ['SUPPORTED_BY_REPRODUCIBLE_CALCULATION', 'SUPPORTED_BY_ACCESSED_SOURCE'], true)) $perQuestion[$questionKey]['supported'] = true;
+                if (in_array($classification, ['CONFIRMED_INTERNAL_INCONSISTENCY', 'POTENTIAL_ACADEMIC_ERROR'], true)) $perQuestion[$questionKey]['contradicted'] = true;
+                if ($classification === 'AMBIGUOUS_OR_INCOMPLETE_QUESTION') $perQuestion[$questionKey]['ambiguous'] = true;
+                if ($classification === 'DUPLICATE_OR_REDUNDANT') $perQuestion[$questionKey]['redundant'] = true;
+                if ($group !== '' && $method === 'DUPLICATE_CONTENT_COMPARISON') $perGroup[$group][$questionKey] = true;
+                if ($classification !== '') $classifications[$classification] = ($classifications[$classification] ?? 0) + 1;
+            }
+        }
+        $bySubjectIndex = [];
+        foreach ($subjects as $index => $subject) $bySubjectIndex[(string) $subject['board_id'] . "\0" . (string) $subject['subject_id']] = $index;
+        $totals = [
+            'unique_questions_inspected' => count($perQuestion),
+            'new_questions_inspected_this_batch' => count(array_filter($perQuestion, static fn(array $q): bool => $q['batch781'])),
+            'questions_independently_calculated' => count(array_filter($perQuestion, static fn(array $q): bool => $q['calculated'])),
+            'question_specific_source_checks' => count(array_filter($perQuestion, static fn(array $q): bool => $q['source_checked'])),
+            'questions_supported_by_evidence' => count(array_filter($perQuestion, static fn(array $q): bool => $q['supported'])),
+            'questions_contradicted_by_evidence' => count(array_filter($perQuestion, static fn(array $q): bool => $q['contradicted'])),
+            'questions_with_unresolved_ambiguity' => count(array_filter($perQuestion, static fn(array $q): bool => $q['ambiguous'])),
+            'duplicate_questions_reviewed' => count(array_filter($perQuestion, static fn(array $q): bool => $q['redundant'])),
+            'potential_excess_copies' => 0,
+            'duplicate_groups_reviewed' => count($perGroup),
+            'evidence_records' => $entryCount,
+            'classification_counts' => $classifications,
+        ];
+        $byBoard = [];
+        $bySubject = [];
+        foreach ($perQuestion as $questionKey => $questionProgress) {
+            [$boardId, $subjectId] = $location[$questionKey];
+            $byBoard[$boardId] ??= ['board_id' => $boardId, 'questions_inspected' => 0, 'questions_independently_calculated' => 0, 'question_specific_source_checks' => 0, 'questions_supported_by_evidence' => 0, 'questions_contradicted_by_evidence' => 0, 'questions_with_unresolved_ambiguity' => 0, 'duplicate_questions_reviewed' => 0, 'duplicate_groups_reviewed' => 0, 'potential_excess_copies' => 0];
+            $subjectKey = $boardId . "\0" . $subjectId;
+            $subjectRow = $bySubjectIndex[$subjectKey] ?? null;
+            if (isset($boards[$boardId])) {
+                $boards[$boardId]['investigated_questions']++;
+                if ($questionProgress['calculated']) $boards[$boardId]['calculated_questions']++;
+                if ($questionProgress['source_checked']) $boards[$boardId]['source_checked_questions']++;
+                if ($questionProgress['supported']) $boards[$boardId]['evidence_supported_questions']++;
+                if ($questionProgress['contradicted']) $boards[$boardId]['evidence_contradicted_questions']++;
+                if ($questionProgress['ambiguous']) $boards[$boardId]['ambiguous_questions']++;
+                if ($questionProgress['redundant']) $boards[$boardId]['duplicate_questions_reviewed']++;
+            }
+            if ($subjectRow !== null) {
+                $subjects[$subjectRow]['investigated_questions']++;
+                if ($questionProgress['calculated']) $subjects[$subjectRow]['calculated_questions']++;
+                if ($questionProgress['source_checked']) $subjects[$subjectRow]['source_checked_questions']++;
+                if ($questionProgress['supported']) $subjects[$subjectRow]['evidence_supported_questions']++;
+                if ($questionProgress['contradicted']) $subjects[$subjectRow]['evidence_contradicted_questions']++;
+                if ($questionProgress['ambiguous']) $subjects[$subjectRow]['ambiguous_questions']++;
+                if ($questionProgress['redundant']) $subjects[$subjectRow]['duplicate_questions_reviewed']++;
+            }
+            $byBoard[$boardId]['questions_inspected']++;
+            if ($questionProgress['calculated']) $byBoard[$boardId]['questions_independently_calculated']++;
+            if ($questionProgress['source_checked']) $byBoard[$boardId]['question_specific_source_checks']++;
+            if ($questionProgress['supported']) $byBoard[$boardId]['questions_supported_by_evidence']++;
+            if ($questionProgress['contradicted']) $byBoard[$boardId]['questions_contradicted_by_evidence']++;
+            if ($questionProgress['ambiguous']) $byBoard[$boardId]['questions_with_unresolved_ambiguity']++;
+            if ($questionProgress['redundant']) $byBoard[$boardId]['duplicate_questions_reviewed']++;
+        }
+        $groupBoard = [];
+        $groupSubject = [];
+        $redundantTotal = 0;
+        foreach ($perGroup as $group => $members) {
+            $boardMembers = [];
+            $subjectMembers = [];
+            foreach (array_keys($members) as $questionKey) {
+                if (!isset($location[$questionKey])) continue;
+                [$boardId, $subjectId] = $location[$questionKey];
+                $groupBoard[$boardId][$group] = true;
+                $groupSubject[$boardId . "\0" . $subjectId][$group] = true;
+                $boardMembers[$boardId][$questionKey] = true;
+                $subjectMembers[$boardId . "\0" . $subjectId][$questionKey] = true;
+            }
+            foreach ($boardMembers as $boardId => $questionKeys) {
+                $excess = max(0, count($questionKeys) - 1);
+                $redundantTotal += $excess;
+                if (isset($boards[$boardId])) $boards[$boardId]['potential_excess_copies'] += $excess;
+                if (isset($byBoard[$boardId])) {
+                    $byBoard[$boardId]['duplicate_groups_reviewed']++;
+                    $byBoard[$boardId]['potential_excess_copies'] += $excess;
+                }
+            }
+            foreach ($subjectMembers as $subjectKey => $questionKeys) {
+                $excess = max(0, count($questionKeys) - 1);
+                if (isset($bySubjectIndex[$subjectKey])) $subjects[$bySubjectIndex[$subjectKey]]['potential_excess_copies'] += $excess;
+                if (isset($bySubjectIndex[$subjectKey])) $subjects[$bySubjectIndex[$subjectKey]]['duplicate_groups_reviewed']++;
+            }
+        }
+        foreach ($groupBoard as $boardId => $groups) {
+            if (isset($boards[$boardId])) $boards[$boardId]['duplicate_groups_reviewed'] = count($groups);
+        }
+        foreach ($groupSubject as $subjectKey => $groups) {
+            if (isset($bySubjectIndex[$subjectKey])) $subjects[$bySubjectIndex[$subjectKey]]['duplicate_groups_reviewed'] = count($groups);
+        }
+        ksort($byBoard, SORT_STRING);
+        ksort($classifications, SORT_STRING);
+        $totals['potential_excess_copies'] = $redundantTotal;
+        $totals['by_board'] = array_values($byBoard);
+        $totals['by_subject'] = array_values($subjects);
+        return $totals;
     }
 
     private function pendingAcademicProposalCount(): int

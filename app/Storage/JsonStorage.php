@@ -16,6 +16,17 @@ class JsonStorage implements StorageInterface
     private array $collectionCache = [];
     /** @var array<string, array{signature:string, fields:array<string,array<string,list<array{0:int,1:int}>>>}> */
     private array $collectionIndexCache = [];
+    /** @var array<string,int|float> */
+    private array $operationMetrics = [
+        'cache_hits' => 0, 'cache_invalidations' => 0, 'reads' => 0, 'read_bytes' => 0, 'file_read_ms' => 0.0,
+        'json_decode_ms' => 0.0, 'writes' => 0, 'serialized_bytes' => 0,
+        'json_encode_ms' => 0.0, 'file_write_ms' => 0.0,
+        'index_cache_hits' => 0, 'index_file_reads' => 0, 'index_file_read_bytes' => 0,
+        'index_file_read_ms' => 0.0, 'index_json_decode_ms' => 0.0, 'index_builds' => 0,
+        'index_build_ms' => 0.0, 'index_write_ms' => 0.0, 'indexed_record_reads' => 0, 'indexed_record_read_ms' => 0.0,
+        'indexed_record_bytes' => 0, 'indexed_record_decode_ms' => 0.0,
+        'stream_reads' => 0, 'stream_bytes' => 0, 'stream_ms' => 0.0,
+    ];
 
     public function __construct(string $storagePath, string $primaryKey = 'id')
     {
@@ -64,25 +75,33 @@ class JsonStorage implements StorageInterface
         $signature = $this->collectionSignature($path);
         if (isset($this->collectionCache[$collection])
             && $this->collectionCache[$collection]['signature'] === $signature) {
+            $this->operationMetrics['cache_hits']++;
             return $this->collectionCache[$collection]['records'];
         }
+        $readStartedAt = hrtime(true);
         $contents = file_get_contents($path);
+        $this->operationMetrics['reads']++;
+        $this->operationMetrics['file_read_ms'] += (hrtime(true) - $readStartedAt) / 1_000_000;
 
         if ($contents === false) {
             throw new StorageException(
                 "Unable to read collection: {$collection}"
             );
         }
+        $this->operationMetrics['read_bytes'] += strlen($contents);
 
+        $decodeStartedAt = hrtime(true);
         try {
             $data = json_decode($contents, true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
+            $this->operationMetrics['json_decode_ms'] += (hrtime(true) - $decodeStartedAt) / 1_000_000;
             throw new StorageException(
                 "Collection '{$collection}' contains malformed JSON.",
                 0,
                 $exception
             );
         }
+        $this->operationMetrics['json_decode_ms'] += (hrtime(true) - $decodeStartedAt) / 1_000_000;
 
         if (!is_array($data) || !array_is_list($data)) {
             throw new StorageException(
@@ -110,11 +129,86 @@ class JsonStorage implements StorageInterface
         ]);
     }
 
+    /** Build a derived byte-offset index outside latency-sensitive web requests. */
+    public function buildIndex(string $collection): bool
+    {
+        return $this->collectionIndex($collection, true) !== null;
+    }
+
+    /** @param list<string|int> $ids @return array<string,list<array<string,mixed>>>|null Null means no safe persisted index is available. */
+    public function findManyById(string $collection, array $ids): ?array
+    {
+        return $this->findManyByIndexedField($collection, $this->primaryKey, $ids);
+    }
+
+    /** @param list<string|int> $values @return array<string,list<array<string,mixed>>>|null */
+    public function findManyByField(string $collection, string $field, array $values): ?array
+    {
+        if (!in_array($field, $this->indexedFieldsForCollection($collection), true)) return null;
+        return $this->findManyByIndexedField($collection, $field, $values);
+    }
+
+    /** @param list<string|int> $values @return array<string,list<array<string,mixed>>>|null */
+    private function findManyByIndexedField(string $collection, string $field, array $values): ?array
+    {
+        if ($values === []) return [];
+        $path = $this->collectionPath($collection);
+        if (!is_file($path) || (int) @filesize($path) < 1_000_000) return null;
+        // Build the private index once on demand. This keeps older JSON
+        // installations compatible while avoiding a full collection decode
+        // for every bounded audit request.
+        $index = $this->collectionIndex($collection, true);
+        if (!is_array($index)) return null;
+        $wanted = array_fill_keys(array_map('strval', $values), true);
+        $offsets = [];
+        foreach (array_keys($wanted) as $value) {
+            foreach ((array) ($index['fields'][$field][$value] ?? []) as $offset) {
+                if (is_array($offset) && count($offset) >= 2) $offsets[] = [(int) $offset[0], (int) $offset[1], $value];
+            }
+        }
+        usort($offsets, static fn(array $left, array $right): int => $left[0] <=> $right[0]);
+        $handle = @fopen($path, 'rb');
+        if (!is_resource($handle)) return null;
+        $records = [];
+        try {
+            foreach ($offsets as [$start, $length, $expectedValue]) {
+                if (fseek($handle, $start) !== 0) return null;
+                $readStartedAt = hrtime(true);
+                $json = fread($handle, $length);
+                $this->operationMetrics['indexed_record_reads']++;
+                $this->operationMetrics['indexed_record_bytes'] += is_string($json) ? strlen($json) : 0;
+                $this->operationMetrics['indexed_record_read_ms'] += (hrtime(true) - $readStartedAt) / 1_000_000;
+                if (!is_string($json)) return null;
+                $decodeStartedAt = hrtime(true);
+                $record = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+                $this->operationMetrics['indexed_record_decode_ms'] += (hrtime(true) - $decodeStartedAt) / 1_000_000;
+                if (!is_array($record) || !is_scalar($record[$field] ?? null)
+                    || (string) $record[$field] !== (string) $expectedValue) return null;
+                $records[(string) $expectedValue][] = $record;
+            }
+        } catch (\Throwable) {
+            return null;
+        } finally {
+            fclose($handle);
+        }
+        return $records;
+    }
+
+    /** @return list<string> */
+    private function indexedFieldsForCollection(string $collection): array
+    {
+        $fields = [$this->primaryKey];
+        if ($collection === 'question-audit-findings') {
+            $fields = array_merge($fields, ['question_key', 'duplicate_group', 'audit_record_id']);
+        }
+        return $fields;
+    }
+
     /** @return list<array{0:int,1:int}>|null Null means this collection/field is not indexed. */
     private function indexedOffsets(string $collection, string $field, string $value): ?array
     {
         $allowed = [$this->primaryKey];
-        if ($collection === 'question-audit-findings') $allowed = array_merge($allowed, ['question_key', 'duplicate_group']);
+        if ($collection === 'question-audit-findings') $allowed = array_merge($allowed, ['question_key', 'duplicate_group', 'audit_record_id']);
         if (!in_array($field, $allowed, true)) return null;
         $path = $this->collectionPath($collection);
         if (!is_file($path) || (int) @filesize($path) < 1_000_000) return null;
@@ -135,6 +229,7 @@ class JsonStorage implements StorageInterface
         $path = $this->collectionPath($collection);
         $signature = $this->collectionSignature($path);
         if (isset($this->collectionIndexCache[$collection]) && $this->collectionIndexCache[$collection]['signature'] === $signature) {
+            $this->operationMetrics['index_cache_hits']++;
             return $this->collectionIndexCache[$collection];
         }
         $directory = $this->indexDirectory();
@@ -142,8 +237,15 @@ class JsonStorage implements StorageInterface
         $indexPath = $directory . DIRECTORY_SEPARATOR . 'json-index-' . hash('sha256', $collection) . '.json';
         if (is_file($indexPath)) {
             try {
-                $cached = json_decode((string) file_get_contents($indexPath), true, 512, JSON_THROW_ON_ERROR);
-                if (is_array($cached) && ($cached['signature'] ?? '') === $signature && is_array($cached['fields'] ?? null)) {
+                $readStartedAt = hrtime(true);
+                $contents = file_get_contents($indexPath);
+                $this->operationMetrics['index_file_reads']++;
+                $this->operationMetrics['index_file_read_ms'] += (hrtime(true) - $readStartedAt) / 1_000_000;
+                if (is_string($contents)) $this->operationMetrics['index_file_read_bytes'] += strlen($contents);
+                $decodeStartedAt = hrtime(true);
+                $cached = json_decode((string) $contents, true, 512, JSON_THROW_ON_ERROR);
+                $this->operationMetrics['index_json_decode_ms'] += (hrtime(true) - $decodeStartedAt) / 1_000_000;
+                if (is_array($cached) && ($cached['format'] ?? 0) === 2 && ($cached['signature'] ?? '') === $signature && is_array($cached['fields'] ?? null)) {
                     return $this->collectionIndexCache[$collection] = $cached;
                 }
             } catch (\Throwable) {
@@ -152,11 +254,16 @@ class JsonStorage implements StorageInterface
         }
         if (!$allowBuild) return null;
 
+        $buildStartedAt = hrtime(true);
+        $readStartedAt = hrtime(true);
         $raw = @file_get_contents($path);
+        $this->operationMetrics['index_file_reads']++;
+        $this->operationMetrics['index_file_read_ms'] += (hrtime(true) - $readStartedAt) / 1_000_000;
         if (!is_string($raw)) return null;
+        $this->operationMetrics['index_file_read_bytes'] += strlen($raw);
+        $this->operationMetrics['index_builds']++;
         $fields = [];
-        $indexedFields = [$this->primaryKey];
-        if ($collection === 'question-audit-findings') $indexedFields = array_merge($indexedFields, ['question_key', 'duplicate_group']);
+        $indexedFields = $this->indexedFieldsForCollection($collection);
         if (!str_contains($raw, "\n        \"{$indexedFields[0]}\": ")) {
             // Compact JSON is read through the normal native decoder below;
             // the byte-offset indexer is optimized for this storage writer's
@@ -177,18 +284,29 @@ class JsonStorage implements StorageInterface
             $insideString = false;
             $escaped = false;
             $end = null;
-            for (; $position < $length; $position++) {
-                $char = $raw[$position];
+            while ($position < $length) {
                 if ($insideString) {
-                    if ($escaped) $escaped = false;
-                    elseif ($char === '\\') $escaped = true;
+                    if ($escaped) {
+                        $escaped = false;
+                        $position++;
+                        continue;
+                    }
+                    $position += strcspn($raw, '"\\', $position);
+                    if ($position >= $length) break;
+                    $char = $raw[$position];
+                    if ($char === '\\') $escaped = true;
                     elseif ($char === '"') $insideString = false;
+                    $position++;
                     continue;
                 }
-                if ($char === '"') { $insideString = true; continue; }
+                $position += strcspn($raw, '"{}[]', $position);
+                if ($position >= $length) break;
+                $char = $raw[$position];
+                if ($char === '"') { $insideString = true; $position++; continue; }
                 if ($char === '{' || $char === '[') $depth++;
                 elseif ($char === '}' || $char === ']') $depth--;
-                if ($depth === 0) { $end = $position + 1; $position = $end; break; }
+                $position++;
+                if ($depth === 0) { $end = $position; break; }
             }
             if ($end === null || $end <= $start) break;
             if ($raw[$start] === '{') {
@@ -204,11 +322,22 @@ class JsonStorage implements StorageInterface
         }
         unset($raw);
         if ($this->collectionSignature($path) !== $signature) return null;
-        $index = ['signature' => $signature, 'fields' => $fields];
+        $index = ['format' => 2, 'signature' => $signature, 'fields' => $fields];
         $this->collectionIndexCache[$collection] = $index;
-        $encoded = json_encode($index, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
-        $temporary = tempnam($directory, '.json-index-');
-        if ($temporary !== false) {
+        $this->operationMetrics['index_build_ms'] += (hrtime(true) - $buildStartedAt) / 1_000_000;
+        $this->persistCollectionIndex($collection, $index, $directory);
+        return $index;
+    }
+
+    /** @param array<string,mixed> $index */
+    private function persistCollectionIndex(string $collection, array $index, string $directory): void
+    {
+        $startedAt = hrtime(true);
+        $indexPath = $directory . DIRECTORY_SEPARATOR . 'json-index-' . hash('sha256', $collection) . '.json';
+        try {
+            $encoded = json_encode($index, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            $temporary = tempnam($directory, '.json-index-');
+            if ($temporary === false) return;
             try {
                 if (file_put_contents($temporary, $encoded, LOCK_EX) === strlen($encoded)) {
                     @chmod($temporary, 0600);
@@ -218,8 +347,11 @@ class JsonStorage implements StorageInterface
             } finally {
                 if (is_file($temporary)) @unlink($temporary);
             }
+        } catch (\Throwable) {
+            // The index is derived; collection reads keep their safe full-scan fallback.
+        } finally {
+            $this->operationMetrics['index_write_ms'] += (hrtime(true) - $startedAt) / 1_000_000;
         }
-        return $index;
     }
 
     /**
@@ -309,19 +441,40 @@ class JsonStorage implements StorageInterface
         }
 
         $handle = null;
+        $writeNanoseconds = 0;
+        $serializedBytes = 0;
+        $encodeMilliseconds = 0.0;
+        $indexedOffsets = [];
+        $indexable = in_array($collection, ['questions', 'question-audit-records', 'question-audit-findings'], true);
+        $indexedFields = $indexable ? $this->indexedFieldsForCollection($collection) : [];
         try {
             $handle = fopen($temp, 'wb');
             if ($handle === false) throw new StorageException("Unable to open temporary collection: {$collection}");
-            $writeChunk = function (string $chunk) use ($handle, $collection): void {
+            $writeChunk = function (string $chunk) use ($handle, $collection, &$writeNanoseconds): void {
+                $writeStartedAt = hrtime(true);
                 $written = $this->writeTemporaryChunk($handle, $chunk);
+                $writeNanoseconds += hrtime(true) - $writeStartedAt;
                 if ($written !== strlen($chunk)) throw new StorageException("Unable to write complete collection: {$collection}");
             };
             $writeChunk("[\n");
             $first = true;
             foreach ($records as $record) {
+                $encodeStartedAt = hrtime(true);
                 $json = json_encode($record, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                $encodeMilliseconds += (hrtime(true) - $encodeStartedAt) / 1_000_000;
+                $serializedBytes += strlen($json);
                 $indented = '    ' . str_replace("\n", "\n    ", $json);
-                $writeChunk(($first ? '' : ",\n") . $indented);
+                $separator = $first ? '' : ",\n";
+                $offset = ftell($handle);
+                $writeChunk($separator . $indented);
+                if ($indexable && is_int($offset)) {
+                    foreach ($indexedFields as $field) {
+                        $value = $record[$field] ?? null;
+                        if (is_scalar($value) && (string) $value !== '') {
+                            $indexedOffsets[$field][(string) $value][] = [$offset + strlen($separator), strlen($indented)];
+                        }
+                    }
+                }
                 $first = false;
             }
             $writeChunk($first ? "]\n" : "\n]\n");
@@ -337,6 +490,17 @@ class JsonStorage implements StorageInterface
             $signature = $this->collectionSignature($path);
             $cacheRecords = array_is_list($records) ? $records : array_values($records);
             $this->collectionCache[$collection] = ['signature' => $signature, 'records' => $cacheRecords];
+            $this->operationMetrics['cache_invalidations']++;
+            $this->operationMetrics['writes']++;
+            $this->operationMetrics['serialized_bytes'] += $serializedBytes;
+            $this->operationMetrics['json_encode_ms'] += $encodeMilliseconds;
+            $this->operationMetrics['file_write_ms'] += $writeNanoseconds / 1_000_000;
+            if ($indexable) {
+                $index = ['format' => 2, 'signature' => $signature, 'fields' => $indexedOffsets];
+                $this->collectionIndexCache[$collection] = $index;
+                $directory = $this->indexDirectory();
+                if ($directory !== null) $this->persistCollectionIndex($collection, $index, $directory);
+            }
         } catch (JsonException $exception) {
             throw new StorageException(
                 "Unable to encode collection: {$collection}",
@@ -435,6 +599,74 @@ class JsonStorage implements StorageInterface
     public function all(string $collection): array
     {
         return $this->readCollection($collection);
+    }
+
+    /** @return \Generator<int,array<string,mixed>> */
+    public function iterate(string $collection): \Generator
+    {
+        $this->ensureCollectionExists($collection);
+        $path = $this->collectionPath($collection);
+        $handle = @fopen($path, 'rb');
+        if (!is_resource($handle)) throw new StorageException("Unable to open collection stream: {$collection}");
+
+        $streamable = false;
+        try {
+            rewind($handle);
+            while (($line = fgets($handle)) !== false) {
+                $trimmed = trim($line);
+                if ($trimmed === '' || $trimmed === '[') continue;
+                if ($trimmed === ']') { $streamable = true; break; }
+                $streamable = preg_match('/^ {4}\{\s*$/D', $line) === 1;
+                break;
+            }
+            if (!$streamable) {
+                fclose($handle);
+                foreach ($this->all($collection) as $record) if (is_array($record)) yield $record;
+                return;
+            }
+            rewind($handle);
+            $startedAt = hrtime(true);
+            $bytesRead = 0;
+            $inRecord = false;
+            $recordJson = '';
+            while (($line = fgets($handle)) !== false) {
+                $bytesRead += strlen($line);
+                $trimmed = trim($line);
+                if (!$inRecord) {
+                    if ($trimmed === '' || $trimmed === '[' || $trimmed === ']') continue;
+                    if (preg_match('/^ {4}\{\s*$/D', $line) !== 1) {
+                        throw new StorageException("Collection '{$collection}' is not in a supported streaming layout.");
+                    }
+                    $recordJson = $line;
+                    $inRecord = true;
+                    continue;
+                }
+                $recordJson .= $line;
+                if (preg_match('/^ {4}\}(?:,)?\s*$/D', $line) !== 1) continue;
+                $withoutComma = preg_replace('/,\s*$/D', '', rtrim($recordJson));
+                try {
+                    $record = json_decode((string) $withoutComma, true, 512, JSON_THROW_ON_ERROR);
+                } catch (JsonException $exception) {
+                    throw new StorageException("Collection '{$collection}' contains malformed JSON.", 0, $exception);
+                }
+                if (!is_array($record)) throw new StorageException("Collection '{$collection}' contains a non-record row.");
+                $recordJson = '';
+                $inRecord = false;
+                yield $record;
+            }
+            if ($inRecord) throw new StorageException("Collection '{$collection}' has an incomplete streamed record.");
+            $this->operationMetrics['stream_reads']++;
+            $this->operationMetrics['stream_bytes'] += $bytesRead;
+            $this->operationMetrics['stream_ms'] += (hrtime(true) - $startedAt) / 1_000_000;
+        } finally {
+            if (is_resource($handle)) fclose($handle);
+        }
+    }
+
+    /** @return array<string,int|float> */
+    public function operationMetrics(): array
+    {
+        return $this->operationMetrics;
     }
 
     public function find(string $collection, string $id): ?array
@@ -629,6 +861,165 @@ class JsonStorage implements StorageInterface
     public function exists(string $collection, string $id): bool
     {
         return $this->find($collection, $id) !== null;
+    }
+
+    /** @param list<array<string,mixed>> $records Apply bounded primary-key upserts with a streaming JSON rewrite. */
+    public function upsertMany(string $collection, array $records): void
+    {
+        if ($records === []) return;
+        $updates = [];
+        foreach ($records as $record) {
+            if (!is_array($record)) throw new StorageException("Collection '{$collection}' upsert requires record arrays.");
+            $id = $this->primaryKeyValue($record[$this->primaryKey] ?? null);
+            if (isset($updates[$id])) throw new StorageException("Duplicate primary key '{$id}' in collection upsert.");
+            $updates[$id] = $record;
+        }
+
+        $this->withMutationLock(function () use ($collection, $updates): void {
+            $path = $this->collectionPath($collection);
+            $this->ensureCollectionExists($collection);
+            $input = @fopen($path, 'rb');
+            if (!is_resource($input)) throw new StorageException("Unable to read collection for upsert: {$collection}");
+            $streamable = false;
+            while (($line = fgets($input)) !== false) {
+                $trimmed = trim($line);
+                if ($trimmed === '' || $trimmed === '[') continue;
+                if ($trimmed === ']') { $streamable = true; break; }
+                $streamable = preg_match('/^ {4}\{\s*$/D', $line) === 1;
+                break;
+            }
+            if (!$streamable) {
+                fclose($input);
+                $existing = $this->readCollection($collection);
+                $positions = [];
+                foreach ($existing as $index => $record) {
+                    $id = is_array($record) && is_scalar($record[$this->primaryKey] ?? null)
+                        ? (string) $record[$this->primaryKey] : '';
+                    if ($id !== '' && !isset($positions[$id])) $positions[$id] = $index;
+                }
+                foreach ($updates as $id => $record) {
+                    if (isset($positions[$id])) $existing[$positions[$id]] = $record;
+                    else $existing[] = $record;
+                }
+                $this->writeCollection($collection, array_values($existing));
+                return;
+            }
+            rewind($input);
+
+            $temp = tempnam(dirname($path), basename($path) . '.tmp-');
+            if ($temp === false) { fclose($input); throw new StorageException("Unable to prepare collection upsert: {$collection}"); }
+            $output = null;
+            $writeNanoseconds = 0;
+            $encodeMilliseconds = 0.0;
+            $writtenBytes = 0;
+            $offsetsByField = [];
+            $indexable = in_array($collection, ['questions', 'question-audit-records', 'question-audit-findings'], true);
+            $indexedFields = $indexable ? $this->indexedFieldsForCollection($collection) : [];
+            try {
+                $output = fopen($temp, 'wb');
+                if ($output === false) throw new StorageException("Unable to open temporary collection upsert: {$collection}");
+                $writeChunk = function (string $chunk) use ($output, $collection, &$writeNanoseconds, &$writtenBytes): void {
+                    $writeStartedAt = hrtime(true);
+                    $written = $this->writeTemporaryChunk($output, $chunk);
+                    $writeNanoseconds += hrtime(true) - $writeStartedAt;
+                    if ($written !== strlen($chunk)) throw new StorageException("Unable to write complete collection upsert: {$collection}");
+                    $writtenBytes += $written;
+                };
+                $writeChunk("[\n");
+                $first = true;
+                $inRecord = false;
+                $recordBuffer = '';
+                $seenIds = [];
+                while (($line = fgets($input)) !== false) {
+                    $trimmed = trim($line);
+                    if (!$inRecord) {
+                        if ($trimmed === '' || $trimmed === '[' || $trimmed === ']') continue;
+                        if (preg_match('/^ {4}\{\s*$/D', $line) !== 1) throw new StorageException("Collection '{$collection}' contains a row outside the supported streaming layout.");
+                        $recordBuffer = $line;
+                        $inRecord = true;
+                        continue;
+                    }
+                    $recordBuffer .= $line;
+                    if (preg_match('/^ {4}\}(?:,)?\s*$/D', $line) !== 1) continue;
+                    $raw = preg_replace('/,\s*$/D', '', rtrim($recordBuffer));
+                    if (!is_string($raw)) throw new StorageException("Collection '{$collection}' contains malformed JSON.");
+                    // Existing rows are valid JSON. Read the indexed scalar
+                    // fields directly so each bounded checkpoint does not
+                    // decode the complete record and finding collections.
+                    $idValue = $this->indexedScalarFromJson($raw, $this->primaryKey);
+                    $id = is_scalar($idValue) ? (string) $idValue : '';
+                    $record = null;
+                    $serialized = (string) $raw;
+                    if ($id !== '' && isset($updates[$id]) && !isset($seenIds[$id])) {
+                        $record = $updates[$id];
+                        $encodeStartedAt = hrtime(true);
+                        $encoded = json_encode($record, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                        $encodeMilliseconds += (hrtime(true) - $encodeStartedAt) / 1_000_000;
+                        $serialized = '    ' . str_replace("\n", "\n    ", $encoded);
+                        unset($updates[$id]);
+                        $seenIds[$id] = true;
+                    }
+                    $separator = $first ? '' : ",\n";
+                    $offset = ftell($output);
+                    $writeChunk($separator . $serialized);
+                    if ($indexable && is_int($offset)) {
+                        foreach ($indexedFields as $field) {
+                            $value = is_array($record)
+                                ? ($record[$field] ?? null)
+                                : $this->indexedScalarFromJson($raw, $field);
+                            if (is_scalar($value) && (string) $value !== '') {
+                                $offsetsByField[$field][(string) $value][] = [$offset + strlen($separator), strlen($serialized)];
+                            }
+                        }
+                    }
+                    $first = false;
+                    $inRecord = false;
+                    $recordBuffer = '';
+                }
+                if ($inRecord) throw new StorageException("Collection '{$collection}' has an incomplete streamed record.");
+                foreach ($updates as $record) {
+                    $encodeStartedAt = hrtime(true);
+                    $encoded = json_encode($record, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                    $encodeMilliseconds += (hrtime(true) - $encodeStartedAt) / 1_000_000;
+                    $serialized = '    ' . str_replace("\n", "\n    ", $encoded);
+                    $separator = $first ? '' : ",\n";
+                    $offset = ftell($output);
+                    $writeChunk($separator . $serialized);
+                    if ($indexable && is_int($offset)) {
+                        foreach ($indexedFields as $field) {
+                            $value = $record[$field] ?? null;
+                            if (is_scalar($value) && (string) $value !== '') {
+                                $offsetsByField[$field][(string) $value][] = [$offset + strlen($separator), strlen($serialized)];
+                            }
+                        }
+                    }
+                    $first = false;
+                }
+                $writeChunk($first ? "]\n" : "\n]\n");
+                if (!fflush($output)) throw new StorageException("Unable to flush collection upsert: {$collection}");
+                fclose($output);
+                $output = null;
+                fclose($input);
+                if (!$this->replaceCollectionFile($temp, $path)) throw new StorageException("Unable to replace collection after upsert: {$collection}");
+                $signature = $this->collectionSignature($path);
+                unset($this->collectionCache[$collection], $this->collectionIndexCache[$collection]);
+                $this->operationMetrics['cache_invalidations']++;
+                $this->operationMetrics['writes']++;
+                $this->operationMetrics['serialized_bytes'] += $writtenBytes;
+                $this->operationMetrics['json_encode_ms'] += $encodeMilliseconds;
+                $this->operationMetrics['file_write_ms'] += $writeNanoseconds / 1_000_000;
+                if ($indexable) {
+                    $index = ['format' => 2, 'signature' => $signature, 'fields' => $offsetsByField];
+                    $this->collectionIndexCache[$collection] = $index;
+                    $directory = $this->indexDirectory();
+                    if ($directory !== null) $this->persistCollectionIndex($collection, $index, $directory);
+                }
+            } finally {
+                if (is_resource($input)) fclose($input);
+                if (is_resource($output)) fclose($output);
+                if (is_file($temp)) @unlink($temp);
+            }
+        });
     }
 
     public function replace(string $collection, array $records): void

@@ -1,0 +1,8 @@
+RUN_UTC=2026-12-10T16:23:19Z
+PHP_LINT=PASS (QuestionAuditController, QuestionAuditService, dashboard and question audit views)
+QuestionAuditCenterTest.php=PASS (JSON and SQLite, resumable processing, investigation evidence idempotency, duplicate progress metric distinctions, and existing approval boundaries)
+QuestionAuditDuplicateIdTest.php=PASS
+StorageReadCacheTest.php=PASS (indexed reads, streaming persistence, cache invalidation)
+QuestionAuditAccessHttpTest.php=PASS (loopback-only access, CSRF, resume/cancel, correction proposal leaves canonical content unchanged, investigation evidence rendered unverified/unapproved)
+GIT_DIFF_CHECK=PASS
+FULL_DOCTOR=NOT_RUN (per owner directive)

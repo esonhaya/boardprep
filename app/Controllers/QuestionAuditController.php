@@ -22,6 +22,10 @@ final class QuestionAuditController extends BaseDeveloperController
         try {
             $query = Request::query();
             $summary = $service->summary();
+            if (($query['profile'] ?? '') === '1') {
+                $summaryProfile = json_encode($service->summaryPerformanceMetrics(), JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+                header('X-BoardPrep-Audit-Summary-Profile: ' . base64_encode($summaryProfile));
+            }
             $catalog = $service->catalog();
             $page = $service->findingsPage($query);
             $questionList = (string) ($query['question_list'] ?? '') === '1' ? $service->questionsPage($query) : null;
@@ -62,12 +66,13 @@ final class QuestionAuditController extends BaseDeveloperController
         try {
             $mode = self::input('mode', 'all');
             $selected = self::inputArray('selected_ids');
-            $run = (new QuestionAuditService())->startRun([
+            $service = new QuestionAuditService();
+            $run = $service->startRun([
                 'board' => self::input('board'), 'subject' => self::input('subject'),
                 'question_id' => self::input('question_id'),
                 'source' => self::input('source'),
             ], $mode, $selected);
-            Response::json(['ok' => true, 'run' => $run]);
+            Response::json(['ok' => true, 'run' => $run, 'metrics' => $service->startPerformanceMetrics()]);
         } catch (Throwable $exception) {
             Response::json(['ok' => false, 'error' => self::safeError($exception)], 409);
         }
@@ -80,11 +85,12 @@ final class QuestionAuditController extends BaseDeveloperController
         try {
             $limit = filter_var(Request::input('limit', QuestionAuditService::BATCH_SIZE), FILTER_VALIDATE_INT);
             $startedAt = hrtime(true);
-            $run = (new QuestionAuditService())->processBatch(is_int($limit) ? $limit : QuestionAuditService::BATCH_SIZE);
+            $service = new QuestionAuditService();
+            $run = $service->processBatch(is_int($limit) ? $limit : QuestionAuditService::BATCH_SIZE);
             Response::json(['ok' => true, 'run' => $run, 'metrics' => [
                 'request_duration_ms' => round((hrtime(true) - $startedAt) / 1_000_000, 3),
                 'peak_memory_bytes' => memory_get_peak_usage(true),
-            ]]);
+            ] + $service->processPerformanceMetrics()]);
         } catch (Throwable $exception) {
             Response::json(['ok' => false, 'error' => self::safeError($exception)], 409);
         }
@@ -123,7 +129,22 @@ final class QuestionAuditController extends BaseDeveloperController
                 $account = \App\Services\Accounts\AccountSessionService::current();
                 if (is_array($account)) $actor = (string) ($account['account_id'] ?? $actor);
             }
-            (new QuestionAuditService())->reviewAction($key, $action, $actor, [
+            $service = new QuestionAuditService();
+            if ($action === 'RECORD_INVESTIGATION') {
+                $input = Request::input();
+                if (!is_array($input)) $input = [];
+                $input['sources'] = is_array($input['sources'] ?? null) ? $input['sources'] : [];
+                $related = (array) ($input['related_question_ids'] ?? []);
+                $relatedIds = [];
+                foreach ($related as $value) foreach (explode(',', (string) $value) as $relatedId) {
+                    $relatedId = trim($relatedId);
+                    if ($relatedId !== '') $relatedIds[] = $relatedId;
+                }
+                $input['related_question_ids'] = array_values(array_unique($relatedIds));
+                $service->recordAcademicInvestigation($key, $actor, $input);
+                Response::redirect('/question-audit/question?id=' . rawurlencode(self::input('question_id')) . '&source=' . rawurlencode(self::input('source')) . '&return=' . rawurlencode(self::safeReturn(self::input('return'))) . '&notice=Investigation%20evidence%20saved%20as%20unverified', 303);
+            }
+            $service->reviewAction($key, $action, $actor, [
                 'reason' => self::input('reason'), 'assigned_reviewer' => self::input('assigned_reviewer'),
                 'finding_id' => self::input('finding_id'), 'review_category' => self::input('review_category'),
             ]);

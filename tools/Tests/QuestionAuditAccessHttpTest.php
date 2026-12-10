@@ -182,6 +182,32 @@ if (($resumedAuditPayload['run']['status'] ?? '') !== 'COMPLETED'
     throw new RuntimeException('The website resume flow did not reconcile the two-record audit without changing canonical content (run '
         . $siteAuditRunId . ').');
 }
+$investigationQuestion = '999001';
+$investigationPage = $http->request('GET', '/question-audit/question', [
+    'id' => $investigationQuestion, 'source' => 'CANONICAL',
+], [], $local, $browserCookies);
+if ($investigationPage['status'] !== 200 || preg_match('/name="csrf_token"\s+value="([^"]+)"/', $investigationPage['output'], $investigationCsrf) !== 1) {
+    throw new RuntimeException('The question detail view did not expose its CSRF-protected investigation record form.');
+}
+$investigationResponse = $http->request('POST', '/question-audit/review', [], [
+    'csrf_token' => html_entity_decode($investigationCsrf[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+    'question_id' => $investigationQuestion, 'question_key' => 'CANONICAL:' . $investigationQuestion,
+    'source' => 'CANONICAL', 'action' => 'RECORD_INVESTIGATION',
+    'classification' => 'AMBIGUOUS_OR_INCOMPLETE_QUESTION', 'method' => 'CONTENT_INSPECTION',
+    'evidence_summary' => 'TEST ONLY: The synthetic question record has a deliberately incomplete context.',
+    'remaining_uncertainty' => 'TEST ONLY: No real academic conclusion is asserted.',
+], $local, $browserCookies);
+$investigationState = $storage->find('question-audit-review-state', 'CANONICAL:' . $investigationQuestion);
+$investigationDetailPage = $http->request('GET', '/question-audit/question', [
+    'id' => $investigationQuestion, 'source' => 'CANONICAL',
+], [], $local, $browserCookies);
+if ($investigationResponse['status'] !== 303 || count($investigationState['academic_investigations'] ?? []) !== 1
+    || !empty($investigationState['academic_investigations'][0]['human_verified'])
+    || ($investigationState['academic_investigations'][0]['approval_status'] ?? '') !== 'NOT_APPROVED'
+    || !str_contains($investigationDetailPage['output'], 'Question-specific academic investigation')
+    || !str_contains($investigationDetailPage['output'], 'TEST ONLY: The synthetic question record has a deliberately incomplete context.')) {
+    throw new RuntimeException('The website did not persist and display investigation evidence while keeping it unverified and unapproved.');
+}
 $deniedPage = $http->request('GET', '/question-audit', [], [], $remote);
 if ($deniedPage['status'] !== 404) {
     throw new RuntimeException('A non-loopback host could access the Question Audit Center.');

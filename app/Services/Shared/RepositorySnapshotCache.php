@@ -9,18 +9,47 @@ use App\Core\App;
 /** Private, source-signature keyed cache for derived repository summaries. */
 final class RepositorySnapshotCache
 {
+    private static string $lastLoadStatus = 'NOT_RUN';
+
+    public static function lastLoadStatus(): string
+    {
+        return self::$lastLoadStatus;
+    }
+
     /** @param list<string> $sourcePaths @return array<string,mixed>|null */
     public static function load(string $name, array $sourcePaths, string $version): ?array
     {
         $path = self::cachePath($name);
-        if ($path === null || !is_file($path)) return null;
+        if ($path === null) {
+            self::$lastLoadStatus = 'CACHE_UNAVAILABLE';
+            return null;
+        }
+        if (!is_file($path)) {
+            self::$lastLoadStatus = 'CACHE_MISSING';
+            return null;
+        }
         try {
             $payload = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
-            if (!is_array($payload) || ($payload['version'] ?? '') !== $version
-                || ($payload['source_signature'] ?? '') !== self::signature($sourcePaths)
-                || !is_array($payload['data'] ?? null)) return null;
+            if (!is_array($payload)) {
+                self::$lastLoadStatus = 'CACHE_INVALID';
+                return null;
+            }
+            if (($payload['version'] ?? '') !== $version) {
+                self::$lastLoadStatus = 'VERSION_MISMATCH';
+                return null;
+            }
+            if (($payload['source_signature'] ?? '') !== self::signature($sourcePaths)) {
+                self::$lastLoadStatus = 'SOURCE_SIGNATURE_MISMATCH';
+                return null;
+            }
+            if (!is_array($payload['data'] ?? null)) {
+                self::$lastLoadStatus = 'CACHE_INVALID';
+                return null;
+            }
+            self::$lastLoadStatus = 'CACHE_HIT';
             return $payload['data'];
         } catch (\Throwable) {
+            self::$lastLoadStatus = 'CACHE_READ_ERROR';
             return null;
         }
     }

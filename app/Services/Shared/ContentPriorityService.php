@@ -17,6 +17,10 @@ use App\Services\Flashcard\FlashcardDerivationService;
  */
 final class ContentPriorityService
 {
+    /** @var array<string,mixed> */
+    private static array $lastDashboardMetrics = [];
+    /** @var array<string,mixed> */
+    private static array $lastAnalysisMetrics = [];
     private const COLLECTIONS = [
         'questions',
         'question-statistics',
@@ -48,6 +52,9 @@ final class ContentPriorityService
     /** Compact, source-invalidated projection consumed by the dashboard. */
     public static function dashboardSummary(): array
     {
+        $startedAt = hrtime(true);
+        $profile = [];
+        $stageStartedAt = hrtime(true);
         $sources = RepositorySnapshotCache::sourcePathsForCollections(self::COLLECTIONS);
         foreach ([
             __FILE__, __DIR__ . '/ContentIntegrityService.php', __DIR__ . '/ContentQaService.php',
@@ -57,12 +64,27 @@ final class ContentPriorityService
         ] as $codePath) $sources[] = $codePath;
         $version = 'dashboard-content-v1';
         $cacheable = in_array((string) (App::config('database', [])['driver'] ?? 'json'), ['json', 'sqlite'], true);
+        $profile['cache_source_signature_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        $stageStartedAt = hrtime(true);
         if ($cacheable) {
             $cached = RepositorySnapshotCache::load('developer-dashboard-content', $sources, $version);
-            if ($cached !== null) return $cached;
+            $profile['cache_lookup_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+            $profile['cache_state'] = RepositorySnapshotCache::lastLoadStatus();
+            if ($cached !== null) {
+                $profile['cache_hit'] = true;
+                $profile['dashboard_total_ms'] = (hrtime(true) - $startedAt) / 1_000_000;
+                self::$lastDashboardMetrics = $profile;
+                return $cached;
+            }
+        } else {
+            $profile['cache_lookup_ms'] = 0.0;
+            $profile['cache_state'] = 'DISABLED_FOR_STORAGE_DRIVER';
         }
 
+        $stageStartedAt = hrtime(true);
         $report = self::analyzeRepository();
+        $profile['repository_analysis_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        $profile['repository_analysis_stages'] = self::$lastAnalysisMetrics;
         $summary = [
             'generated_at' => (string) ($report['generated_at'] ?? gmdate(DATE_ATOM)),
             'portfolio' => (array) ($report['portfolio'] ?? []),
@@ -73,20 +95,40 @@ final class ContentPriorityService
             'study_depth' => ['warnings' => (array) ($report['study_depth']['warnings'] ?? [])],
             'exposure' => ['high_exposure' => (array) ($report['exposure']['high_exposure'] ?? [])],
         ];
-        if ($cacheable) RepositorySnapshotCache::store('developer-dashboard-content', $sources, $version, $summary);
+        if ($cacheable) {
+            $stageStartedAt = hrtime(true);
+            RepositorySnapshotCache::store('developer-dashboard-content', $sources, $version, $summary);
+            $profile['cache_store_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        }
+        $profile['cache_hit'] = false;
+        $profile['dashboard_total_ms'] = (hrtime(true) - $startedAt) / 1_000_000;
+        self::$lastDashboardMetrics = $profile;
         return $summary;
+    }
+
+    /** @return array<string,mixed> */
+    public static function dashboardPerformanceMetrics(): array
+    {
+        return self::$lastDashboardMetrics;
     }
 
     public static function analyzeRepository(array $qaFilters = []): array
     {
         $started = microtime(true);
+        $startedAtNs = hrtime(true);
+        $profile = [];
+        $collectionTimings = [];
         $collections = [];
         $reads = [];
 
         foreach (self::COLLECTIONS as $collection) {
+            $collectionStartedAt = hrtime(true);
             $collections[$collection] = self::readCollection($collection);
+            $collectionTimings[$collection] = round((hrtime(true) - $collectionStartedAt) / 1_000_000, 2);
             $reads[$collection] = 1;
         }
+        $profile['collection_load_ms_by_collection'] = $collectionTimings;
+        $profile['collection_load_ms'] = array_sum($collectionTimings);
 
         $deriver = new FlashcardDerivationService(
             null,
@@ -95,6 +137,7 @@ final class ContentPriorityService
             $collections['flashcard-exclusions'] ?? []
         );
         $derivedCards = [];
+        $stageStartedAt = hrtime(true);
         $integrity = ContentIntegrityService::analyze(
             $collections,
             static function (array $question) use ($deriver, &$derivedCards): ?array {
@@ -107,23 +150,32 @@ final class ContentPriorityService
             },
             static fn(array $question): array => $deriver->derivationStatus($question)
         );
+        $profile['integrity_analysis_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        $stageStartedAt = hrtime(true);
         $report = self::analyze(
             $collections,
             $integrity,
             static fn(array $question): ?array => $derivedCards[self::scalar($question['id'] ?? null)] ?? null
         );
+        $profile['priority_report_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
         // QA consumes this already-loaded projection and integrity result; it
         // must not trigger a second repository parse for developer tooling.
+        $stageStartedAt = hrtime(true);
         $completeQa = ContentQaService::analyze($collections, $integrity, [], $report);
         $report['qa'] = ContentQaService::filterReport($completeQa, $qaFilters);
+        $profile['content_qa_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        $stageStartedAt = hrtime(true);
         $report['study_readiness'] = \App\Services\Study\StudyResourceReadinessService::analyze(
             $collections,
             $integrity,
             $completeQa,
             $report
         );
+        $profile['study_readiness_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
         $report['runtime']['total_runtime_ms'] = round((microtime(true) - $started) * 1000, 2);
         $report['runtime']['collection_reads'] = $reads;
+        $profile['repository_analysis_total_ms'] = (hrtime(true) - $startedAtNs) / 1_000_000;
+        self::$lastAnalysisMetrics = $profile;
         return $report;
     }
 

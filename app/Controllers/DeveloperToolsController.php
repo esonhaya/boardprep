@@ -49,6 +49,10 @@ class DeveloperToolsController extends BaseDeveloperController
 
     public static function index(): void
     {
+        $dashboardStartedAt = hrtime(true);
+        $profileDashboard = Request::queryString('profile') === '1';
+        $dashboardProfile = [];
+        $stageStartedAt = hrtime(true);
         $action = Request::queryString("action");
         // The legacy summary is only consumed by the explicit Analyze action.
         // Running it on every dashboard visit repeated several full question-bank
@@ -91,6 +95,9 @@ class DeveloperToolsController extends BaseDeveloperController
         }
 
         $contentPriorities = ContentPriorityService::dashboardSummary();
+        $dashboardProfile['content_summary_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        $dashboardProfile['content_summary_stages'] = ContentPriorityService::dashboardPerformanceMetrics();
+        $stageStartedAt = hrtime(true);
         $contentIntegrity = $contentPriorities['integrity'] ?? ContentIntegrityService::analyzeRepository();
         $portfolio = $contentIntegrity['portfolio'];
         $integrityIssueCount = array_sum(array_map('count', array_filter($contentIntegrity['failures'] ?? [], 'is_array')));
@@ -108,6 +115,8 @@ class DeveloperToolsController extends BaseDeveloperController
             'issues' => [],
         ];
         $questions = App::storage()->all('questions');
+        $dashboardProfile['question_collection_load_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        $stageStartedAt = hrtime(true);
         $complete = 0;
         $statuses = [];
         foreach ($questions as $question) {
@@ -116,6 +125,15 @@ class DeveloperToolsController extends BaseDeveloperController
             if (count(array_filter(['board_id', 'subject_id', 'domain_id', 'topic_id', 'concept_id'], static fn(string $key): bool => trim((string) ($taxonomy[$key] ?? '')) !== '')) === 5) {
                 $complete++;
             }
+        }
+        $dashboardProfile['question_summary_aggregation_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        $stageStartedAt = hrtime(true);
+        $letCoverage = LETContentCoverageService::report();
+        $dashboardProfile['let_coverage_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        if ($profileDashboard) {
+            $dashboardProfile['pre_render_ms'] = (hrtime(true) - $dashboardStartedAt) / 1_000_000;
+            $dashboardProfile['peak_memory_bytes'] = memory_get_peak_usage(true);
+            header('X-BoardPrep-Dashboard-Profile: ' . base64_encode(json_encode($dashboardProfile, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)));
         }
 
         self::renderDeveloper(
@@ -144,7 +162,7 @@ class DeveloperToolsController extends BaseDeveloperController
                     "archived" => $statuses["archived"] ?? 0,
                     "taxonomyComplete" => $complete,
                 ],
-                "letCoverage" => LETContentCoverageService::report(),
+                "letCoverage" => $letCoverage,
                 "contentIntegrity" => $contentIntegrity,
                 "contentPriorities" => $contentPriorities
 

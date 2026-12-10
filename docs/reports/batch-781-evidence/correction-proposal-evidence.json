@@ -1,0 +1,199 @@
+{
+    "schema": "boardprep.batch-781.correction-proposal-evidence.v1",
+    "total_correction_proposals": 2,
+    "created_this_batch": 1,
+    "updated_this_batch": 0,
+    "items": [
+        {
+            "proposal_id": "question-audit-correction-b65436a50a8e9c91d5aaed99",
+            "question_id": "89",
+            "board_id": "let",
+            "subject_id": "english",
+            "original_question_snapshot": {
+                "id": 89,
+                "board": "let",
+                "status": "active",
+                "source": "BoardPrep-authored",
+                "taxonomy": {
+                    "board_id": "let",
+                    "subject_id": "english",
+                    "domain_id": "grammar",
+                    "topic_id": "parallelism",
+                    "concept_id": "parallelism-parallel-items"
+                },
+                "subject": "English",
+                "domain": "Grammar",
+                "topic": "Parallelism",
+                "concept": "Parallel Items",
+                "difficulty": "easy",
+                "question": "One proposal reduces cost but limits access; another costs more but serves both entrances. What evaluation is best?",
+                "choices": [
+                    "planning lessons, assessment of work, and to give feedback",
+                    "to plan lessons, assessing work, and feedback",
+                    "lesson planning, to assess work, and giving feedback",
+                    "planning lessons, assessing work, and giving feedback"
+                ],
+                "answer": "planning lessons, assessing work, and giving feedback",
+                "explanation": "The answer follows after considering \"One proposal reduces cost but limits access; another costs more but serves both entrances.\". Thus \"planning lessons, assessing work, and giving feedback\" is supported; a competing choice would require changing the stated evidence, relationship, or operation.",
+                "cognitive_intent": "application and interpretation",
+                "multistep": true,
+                "timesUsed": 0,
+                "timesCorrect": 0,
+                "timesIncorrect": 0,
+                "let_area": "Purposive Communication in English"
+            },
+            "proposed_question": {
+                "stem": "Which option uses parallel grammatical structure in its series?",
+                "choices": [
+                    "planning lessons, assessment of work, and to give feedback",
+                    "to plan lessons, assessing work, and feedback",
+                    "lesson planning, to assess work, and giving feedback",
+                    "planning lessons, assessing work, and giving feedback"
+                ],
+                "proposed_answer": "planning lessons, assessing work, and giving feedback",
+                "explanation": "Choice D presents three gerund phrases in the same grammatical form: planning lessons, assessing work, and giving feedback. Choices A, B, and C mix grammatical forms within the series. This follows the parallelism guidance in Purdue OWL’s Finding Common Errors page, section Parallelism (accessed 2026-12-10; https://owl.purdue.edu/owl/general_writing/the_writing_process/proofreading/proofreading_for_errors.html).",
+                "difficulty": "medium"
+            },
+            "proposal_reason": {
+                "change_requested": "Correct an existing canonical question after independent review.",
+                "specific_claim_to_review": "Question 89 asks readers to evaluate two cost/access proposals, but all four choices and the recorded key are about parallel wording of teaching activities; the current explanation also gives a grammar rationale unrelated to the stem. Proposed wording changes the stem to test the skill already represented by the choices and answer. Purdue OWL, Finding Common Errors, section Parallelism (accessed 2026-12-10), explains that list items should use similar grammatical forms and gives a matching gerund-series example. This proposal does not determine any answer to the original cost/access scenario. Requires qualified English review of scope, wording, options, key, and source before approval or import."
+            },
+            "source_ids": [
+                "purdue-owl-grammar"
+            ],
+            "source_evidence": [
+                {
+                    "source_id": "purdue-owl-grammar",
+                    "source_record_snapshot": {
+                        "id": "purdue-owl-grammar",
+                        "title": "Purdue OWL: Grammar and Mechanics",
+                        "source_type": "OPEN_TEXTBOOK",
+                        "authority": "Purdue Online Writing Lab",
+                        "url": "https://owl.purdue.edu/owl/general_writing/grammar/index.html",
+                        "publication_date": null,
+                        "retrieved_at": "2026-09-29",
+                        "version": "Web guidance checked 2026-09-29",
+                        "status": "verified_reference",
+                        "confidence": "authoritative_instructional_reference",
+                        "source_role": "INSTRUCTIONAL_SOURCE",
+                        "volatility": "STABLE_FOUNDATIONAL",
+                        "notes": "Open instructional reference for grammar, sentence structure, agreement, modifiers, and usage; not a normative CSC scope source.",
+                        "batch632_verified_at": "2026-09-30",
+                        "batch632_currentness": "STABLE_FOUNDATIONAL"
+                    },
+                    "source_evidence_status": "REVIEW_REQUIRED",
+                    "limitations": [
+                        "Added to a correction proposal; no source content or claim support has been verified by the audit."
+                    ],
+                    "review_required": true
+                }
+            ],
+            "production_status": "NONCANONICAL_PENDING_REVIEW",
+            "workflow_state": "PENDING_REVIEW",
+            "approved": false,
+            "imported": false,
+            "canonical_question_unchanged": true,
+            "created_by": "batch-780-remediation",
+            "created_at": "2026-12-09T22:57:33+00:00"
+        },
+        {
+            "proposal_id": "question-audit-correction-1452a8e9f026e6134ae92733",
+            "question_id": "1265",
+            "board_id": "cpa",
+            "subject_id": "cpa-financial-accounting",
+            "original_question_snapshot": {
+                "id": 1265,
+                "taxonomy": {
+                    "board_id": "cpa",
+                    "subject_id": "cpa-financial-accounting",
+                    "domain_id": "cpa-financial-accounting",
+                    "topic_id": "cpa-financial-accounting-estimates",
+                    "concept_id": "cpa-financial-accounting-estimates-core"
+                },
+                "board": "cpa",
+                "status": "active",
+                "source": "BoardPrep-authored",
+                "createdAt": "2026-09-01T00:00:00+00:00",
+                "updatedAt": "2026-09-01T00:00:00+00:00",
+                "difficulty": "hard",
+                "question": "An asset has P240,000 carrying amount and four years remaining. After this year, the remaining life is revised to two years. What is next year’s depreciation?",
+                "choices": [
+                    "P60,000",
+                    "P80,000",
+                    "P90,000",
+                    "P120,000"
+                ],
+                "answer": "P90,000",
+                "explanation": "Current depreciation is P60,000, leaving P180,000; P180,000 ÷ 2 = P90,000.",
+                "subject": "Cpa Financial Accounting",
+                "source_ids": [
+                    "prc-accountancy-board-page"
+                ],
+                "content_blocks": [
+                    {
+                        "type": "equation",
+                        "value": "Next depreciation = (240,000−60,000)÷2",
+                        "fallback": "Apply the revised estimate prospectively."
+                    }
+                ],
+                "numeric": true,
+                "multistep": true,
+                "source_sensitivity": "STABLE",
+                "table_dependent": false,
+                "data_interpretation": false,
+                "long_scenario": false,
+                "cognitive_intent": "analyze",
+                "scenario_length": "standard"
+            },
+            "proposed_question": {
+                "stem": "On the first day of Year 1, an asset has a carrying amount of P240,000 and a remaining useful life of four years. It is depreciated using the straight-line method with zero residual value. At the end of Year 1, after recording depreciation, management revises the asset’s remaining useful life to two years. Assuming no impairment, disposal, or other change in carrying amount, what depreciation expense should be recorded for Year 2?",
+                "choices": [
+                    "P60,000",
+                    "P80,000",
+                    "P90,000",
+                    "P120,000"
+                ],
+                "proposed_answer": "P90,000",
+                "explanation": "Year 1 depreciation is P240,000 ÷ 4 = P60,000, leaving a carrying amount of P180,000 after Year 1. Under the revised estimate, Year 2 depreciation is P180,000 ÷ 2 = P90,000. The revision is applied prospectively; the result depends on the stated straight-line method, zero residual value, and no other carrying-amount changes.",
+                "difficulty": "hard"
+            },
+            "proposal_reason": {
+                "change_requested": "Correct an existing canonical question after independent review.",
+                "specific_claim_to_review": "The original stem does not specify a depreciation method or residual value, so P90,000 is not uniquely derivable from the supplied information. This proposal supplies straight-line depreciation, zero residual value, timing after Year 1 depreciation, and no other carrying-amount changes. IAS 16 (2021 edition, paragraphs 50–53 and 60–62) supports systematic allocation of depreciable amount and straight-line allocation; applicability of the currently effective edition remains to be confirmed. Qualified CPA/IFRS review is required before approval or import."
+            },
+            "source_ids": [
+                "ifrs-ias-16-property-plant-equipment"
+            ],
+            "source_evidence": [
+                {
+                    "source_id": "ifrs-ias-16-property-plant-equipment",
+                    "source_record_snapshot": {
+                        "id": "ifrs-ias-16-property-plant-equipment",
+                        "title": "IAS 16 Property, Plant and Equipment",
+                        "source_type": "OFFICIAL_GUIDANCE",
+                        "authority": "IFRS Foundation",
+                        "url": "https://www.ifrs.org/issued-standards/list-of-standards/ias-16-property-plant-and-equipment/",
+                        "publication_date": null,
+                        "retrieved_at": "2026-09-09",
+                        "version": "current official standard page",
+                        "status": "official_reference",
+                        "confidence": "authoritative_reference",
+                        "notes": "Authoritative IAS 16 source for directly attributable costs, depreciation, and PPE measurement."
+                    },
+                    "source_evidence_status": "REVIEW_REQUIRED",
+                    "limitations": [
+                        "Added to a correction proposal; no source content or claim support has been verified by the audit."
+                    ],
+                    "review_required": true
+                }
+            ],
+            "production_status": "NONCANONICAL_PENDING_REVIEW",
+            "workflow_state": "PENDING_REVIEW",
+            "approved": false,
+            "imported": false,
+            "canonical_question_unchanged": true,
+            "created_by": "batch-781-review",
+            "created_at": "2026-12-10T16:00:57+00:00"
+        }
+    ]
+}

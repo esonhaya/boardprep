@@ -53,6 +53,21 @@ $storage = new class($fixture, $duplicateQuestions) extends \App\Storage\JsonSto
     {
         return $collection === 'questions' ? $this->duplicateQuestions : parent::all($collection);
     }
+
+    public function where(string $collection, array $criteria): array
+    {
+        if ($collection !== 'questions') return parent::where($collection, $criteria);
+        return array_values(array_filter($this->duplicateQuestions, static function (array $record) use ($criteria): bool {
+            foreach ($criteria as $field => $value) {
+                $current = $record[$field] ?? null;
+                $matches = $field === 'id' && is_scalar($current) && is_scalar($value)
+                    ? (string) $current === (string) $value
+                    : $current === $value;
+                if (!$matches) return false;
+            }
+            return true;
+        }));
+    }
 };
 \App\Core\App::container()->bind(\App\Contracts\StorageInterface::class, static fn() => $storage);
 

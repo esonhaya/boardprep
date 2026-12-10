@@ -1,0 +1,129 @@
+{
+    "schema": "boardprep.batch-781.authoritative-source-evidence.v1",
+    "accessed_on": "2026-12-10",
+    "question_source_check_count": 5,
+    "unique_source_documents": [
+        {
+            "title": "Hypoglycemia: Standards of Care in Diabetes—2026 (health care professional guide)",
+            "authority": "American Diabetes Association",
+            "url": "https://professional.diabetes.org/sites/dpro/files/2026-10/hypoglycemia-hcp.pdf#page=1",
+            "document_id": "",
+            "locator": "PDF p. 1: glucose thresholds; conscious person able to swallow; fast-acting carbohydrate and 15-minute recheck",
+            "edition": "2026 Standards of Care companion",
+            "publication_or_effective_date": "2026",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "Hypoglycemia (Low Blood Glucose): Symptoms & Treatment",
+            "authority": "American Diabetes Association",
+            "url": "https://diabetes.org/living-with-diabetes/hypoglycemia-low-blood-glucose/symptoms-treatment",
+            "document_id": "",
+            "locator": "How do you treat low blood glucose?",
+            "edition": "Public web guidance; page date not stated",
+            "publication_or_effective_date": "",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "IAS 16 Property, Plant and Equipment",
+            "authority": "IFRS Foundation",
+            "url": "https://www.ifrs.org/content/dam/ifrs/publications/pdf-standards/english/2021/issued/part-a/ias-16-property-plant-and-equipment.pdf#page=14",
+            "document_id": "",
+            "locator": "Paragraphs 50–53 and 60–62: depreciable amount, systematic allocation, residual value/useful life review, straight-line method",
+            "edition": "2021 Issued Standards, Part A",
+            "publication_or_effective_date": "2021",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "PRC Resolution No. 40, series of 2024 (Electrical Engineering enhanced Tables of Specifications)",
+            "authority": "Professional Regulation Commission",
+            "url": "https://prc.gov.ph/sites/default/files/2024-40-for-publication%20electrical%20engineer_0.pdf",
+            "document_id": "",
+            "locator": "Resolution adopting enhanced Tables of Specifications and application to subsequent schedules",
+            "edition": "Resolution No. 40, s. 2024",
+            "publication_or_effective_date": "2024",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "Annex A: Enhanced Tables of Specifications for Electrical Engineering",
+            "authority": "Professional Regulation Commission",
+            "url": "https://www.prc.gov.ph/sites/default/files/2024-40%20Annex%20A.pdf",
+            "document_id": "",
+            "locator": "REE Engineering Sciences and Allied Subjects; Basic Thermodynamics 1.5% / five items; course outline includes first law",
+            "edition": "Annex A to Resolution No. 40, s. 2024",
+            "publication_or_effective_date": "2024",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "PRC Resolution No. 52, series of 2024 (Electrical Engineering examination transition)",
+            "authority": "Professional Regulation Commission",
+            "url": "https://www.prc.gov.ph/sites/default/files/2024-52%20published%20Electrical%20Engineering.pdf",
+            "document_id": "",
+            "locator": "Limited August 2024 exception; later examinations follow the enhanced TOS",
+            "edition": "Resolution No. 52, s. 2024",
+            "publication_or_effective_date": "2024",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "Adjustment in the Order of Subjects for September 2026 Registered Electrical Engineers Licensure Examination",
+            "authority": "Professional Regulation Commission",
+            "url": "https://prc.gov.ph/index.php/article/adjustments-order-subjects-september-2026-registered-electrical-engineers-licensure",
+            "document_id": "",
+            "locator": "Notice posted 2026-08-28: subject order for September 2026 onward",
+            "edition": "PRC notice dated 2026-08-28",
+            "publication_or_effective_date": "2026-08-28",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "September 2026 Examination Program: Electrical Engineers",
+            "authority": "Professional Regulation Commission",
+            "url": "https://www.prc.gov.ph/sites/default/files/exam%20program%20september%202026%20%28electrical%29.pdf",
+            "document_id": "",
+            "locator": "Engineering Sciences and Allied Subjects (30%); thermodynamics listed in subject outline",
+            "edition": "September 2026 examination program",
+            "publication_or_effective_date": "2026-09",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "Finding Common Errors: Parallelism",
+            "authority": "Purdue Online Writing Lab",
+            "url": "https://owl.purdue.edu/owl/general_writing/the_writing_process/proofreading/proofreading_for_errors.html",
+            "document_id": "",
+            "locator": "Finding Common Errors, Parallelism: items in a series should use similar grammatical form",
+            "edition": "Web page; copyright shown 1995–2018; revision date not stated",
+            "publication_or_effective_date": "",
+            "accessed_at": "2026-12-10"
+        },
+        {
+            "title": "Revised 2024 Rules and Regulations Implementing Batas Pambansa Blg. 344",
+            "authority": "National Council on Disability Affairs",
+            "url": "https://ncda.gov.ph/revised-2024-rules-and-regulations-implementing-batas-pambansa-344/",
+            "document_id": "",
+            "locator": "Accessibility provisions including ramps and dimensional requirements; applicability depends on project and effective version",
+            "edition": "Revised 2024 IRR; publication/effectivity not independently established",
+            "publication_or_effective_date": "",
+            "accessed_at": "2026-12-10"
+        }
+    ],
+    "question_source_links": {
+        "89": [
+            "purdue"
+        ],
+        "1265": [
+            "ifrs"
+        ],
+        "1520": [
+            "ada_hcp",
+            "ada_public"
+        ],
+        "1610": [
+            "prc40",
+            "prca",
+            "prc52",
+            "prcnotice",
+            "prcexam"
+        ],
+        "3585": [
+            "ncda"
+        ]
+    }
+}

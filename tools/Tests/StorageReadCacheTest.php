@@ -44,6 +44,7 @@ for ($index = 0; $index < 1500; $index++) {
     $largeFindingRows[] = [
         'id' => 'finding-' . $index,
         'question_key' => $index === 1499 ? 'CANONICAL:cold-cache' : 'CANONICAL:' . $index,
+        'audit_record_id' => 'qar-' . $index,
         'duplicate_group' => $index === 1499 ? 'duplicate-cold-cache' : 'duplicate-' . ($index % 80),
         'payload' => str_repeat('x', 900),
     ];
@@ -54,6 +55,33 @@ $coldMatches = $coldJson->where('question-audit-findings', ['question_key' => 'C
 $assert(count($coldMatches) === 1 && $coldMatches[0]['id'] === 'finding-1499', 'Large audit finding query failed on a cold index cache.');
 $coldGroup = $coldJson->where('question-audit-findings', ['duplicate_group' => 'duplicate-cold-cache']);
 $assert(count($coldGroup) === 1 && $coldGroup[0]['question_key'] === 'CANONICAL:cold-cache', 'Large duplicate-group query failed on a cold index cache.');
+$recordFindings = $coldJson->findManyByField('question-audit-findings', 'audit_record_id', ['qar-1499']);
+$assert(($recordFindings['qar-1499'][0]['id'] ?? '') === 'finding-1499', 'Indexed audit-record finding lookup failed.');
+$coldJson->upsertMany('question-audit-findings', [
+    ['id' => 'finding-1499', 'question_key' => 'CANONICAL:cold-cache', 'audit_record_id' => 'qar-1499', 'duplicate_group' => 'duplicate-cold-cache', 'updated' => true],
+    ['id' => 'finding-new', 'question_key' => 'CANONICAL:new', 'audit_record_id' => 'qar-new', 'duplicate_group' => '', 'updated' => true],
+]);
+$afterStreamUpsert = new \App\Storage\JsonStorage($root . '/json');
+$assert(count($afterStreamUpsert->all('question-audit-findings')) === 1501, 'Streaming upsert did not preserve unrelated audit findings and append the new one.');
+$assert(($afterStreamUpsert->find('question-audit-findings', 'finding-1499')['updated'] ?? false) === true, 'Streaming upsert did not replace the targeted audit finding.');
+$assert(($afterStreamUpsert->findManyByField('question-audit-findings', 'audit_record_id', ['qar-new'])['qar-new'][0]['id'] ?? '') === 'finding-new', 'Streaming upsert did not refresh the audit-record index.');
+
+$largeQuestions = [];
+for ($index = 0; $index < 1400; $index++) {
+    $largeQuestions[] = ['id' => 'question-' . $index, 'question' => str_repeat('x', 900), 'ordinal' => $index];
+}
+$json->replace('questions', $largeQuestions);
+$coldQuestionIndexPath = $root . '/json/.boardprep-cache/json-index-' . hash('sha256', 'questions') . '.json';
+@unlink($coldQuestionIndexPath);
+$indexedJson = new \App\Storage\JsonStorage($root . '/json');
+$questionMatches = $indexedJson->findManyById('questions', ['question-1399', 'question-2']);
+$assert(($questionMatches['question-1399'][0]['ordinal'] ?? null) === 1399, 'Writer-built question index did not return the requested row.');
+$assert(($questionMatches['question-2'][0]['ordinal'] ?? null) === 2, 'Writer-built question index did not return multiple requested rows.');
+$assert(is_file($coldQuestionIndexPath), 'JSON bounded lookup did not create a missing private sidecar index.');
+$assert($indexedJson->where('questions', ['id' => 'question-1399'])[0]['ordinal'] === 1399, 'Indexed single-question lookup failed.');
+$indexMetrics = $indexedJson->operationMetrics();
+$assert(($indexMetrics['reads'] ?? -1) === 0, 'Indexed question lookup decoded the whole question collection.');
+$assert(($indexMetrics['index_builds'] ?? 0) === 1 && ($indexMetrics['indexed_record_reads'] ?? 0) === 2, 'Question lookup did not report its lazy index build and bounded record reads.');
 
 $snapshotSource = $root . '/snapshot-source.txt';
 file_put_contents($snapshotSource, 'source-v1');
@@ -81,6 +109,18 @@ if (extension_loaded('pdo_sqlite')) {
     $assert($sqlite->all('audit')[0]['value'] === 'external', 'SQLite cache missed a write from another connection.');
     $sqlite->replace('audit', [['id' => '2', 'value' => 'replacement']]);
     $assert($sqlite->all('audit') === [['id' => '2', 'value' => 'replacement']], 'SQLite cache was not invalidated after replace.');
+    $sqlite->replace('questions', [['id' => 'q-1', 'value' => 'one'], ['id' => 'q-2', 'value' => 'two']]);
+    $sqliteMatches = $sqlite->findManyById('questions', ['q-2']);
+    $assert(($sqliteMatches['q-2'][0]['value'] ?? '') === 'two', 'SQLite indexed multi-record lookup failed.');
+    $sqlite->replace('question-audit-findings', [['id' => 'f-1', 'audit_record_id' => 'qar-1', 'question_key' => 'CANONICAL:1']]);
+    $sqliteRecordMatches = $sqlite->findManyByField('question-audit-findings', 'audit_record_id', ['qar-1']);
+    $assert(($sqliteRecordMatches['qar-1'][0]['id'] ?? '') === 'f-1', 'SQLite audit-record field lookup failed.');
+    $sqlite->upsertMany('question-audit-findings', [
+        ['id' => 'f-1', 'audit_record_id' => 'qar-1', 'question_key' => 'CANONICAL:1', 'updated' => true],
+        ['id' => 'f-2', 'audit_record_id' => 'qar-2', 'question_key' => 'CANONICAL:2'],
+    ]);
+    $assert(count($sqlite->all('question-audit-findings')) === 2 && ($sqlite->find('question-audit-findings', 'f-1')['updated'] ?? false) === true, 'SQLite transactional upsert failed to preserve and update rows.');
+    $assert(($sqlite->operationMetrics()['transactions'] ?? 0) >= 2, 'SQLite transaction timing metrics were not recorded.');
 } else {
     echo "SQLITE_CACHE_TEST=SKIPPED_PDO_SQLITE_UNAVAILABLE\n";
 }
