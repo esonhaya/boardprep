@@ -57,10 +57,8 @@ final class ContentPriorityService
         $stageStartedAt = hrtime(true);
         $sources = RepositorySnapshotCache::sourcePathsForCollections(self::COLLECTIONS);
         foreach ([
-            __FILE__, __DIR__ . '/ContentIntegrityService.php', __DIR__ . '/ContentQaService.php',
+            __FILE__, __DIR__ . '/ContentIntegrityService.php',
             dirname(__DIR__) . '/Flashcard/FlashcardDerivationService.php',
-            dirname(__DIR__) . '/Study/StudyResourceReadinessService.php',
-            dirname(__DIR__) . '/Quality/QuestionDistractorAuditService.php',
         ] as $codePath) $sources[] = $codePath;
         $version = 'dashboard-content-v1';
         $cacheable = in_array((string) (App::config('database', [])['driver'] ?? 'json'), ['json', 'sqlite'], true);
@@ -82,7 +80,11 @@ final class ContentPriorityService
         }
 
         $stageStartedAt = hrtime(true);
-        $report = self::analyzeRepository();
+        // The dashboard renders the structural and planning projections below;
+        // the detailed QA queue and study-readiness report belong to Content
+        // Intelligence. Skipping those unused reports keeps a cold dashboard
+        // request from repeating two full-bank analyses.
+        $report = self::analyzeRepository([], false);
         $profile['repository_analysis_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
         $profile['repository_analysis_stages'] = self::$lastAnalysisMetrics;
         $summary = [
@@ -112,7 +114,7 @@ final class ContentPriorityService
         return self::$lastDashboardMetrics;
     }
 
-    public static function analyzeRepository(array $qaFilters = []): array
+    public static function analyzeRepository(array $qaFilters = [], bool $includeDetailedQa = true): array
     {
         $started = microtime(true);
         $startedAtNs = hrtime(true);
@@ -160,18 +162,23 @@ final class ContentPriorityService
         $profile['priority_report_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
         // QA consumes this already-loaded projection and integrity result; it
         // must not trigger a second repository parse for developer tooling.
-        $stageStartedAt = hrtime(true);
-        $completeQa = ContentQaService::analyze($collections, $integrity, [], $report);
-        $report['qa'] = ContentQaService::filterReport($completeQa, $qaFilters);
-        $profile['content_qa_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
-        $stageStartedAt = hrtime(true);
-        $report['study_readiness'] = \App\Services\Study\StudyResourceReadinessService::analyze(
-            $collections,
-            $integrity,
-            $completeQa,
-            $report
-        );
-        $profile['study_readiness_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        if ($includeDetailedQa) {
+            $stageStartedAt = hrtime(true);
+            $completeQa = ContentQaService::analyze($collections, $integrity, [], $report);
+            $report['qa'] = ContentQaService::filterReport($completeQa, $qaFilters);
+            $profile['content_qa_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+            $stageStartedAt = hrtime(true);
+            $report['study_readiness'] = \App\Services\Study\StudyResourceReadinessService::analyze(
+                $collections,
+                $integrity,
+                $completeQa,
+                $report
+            );
+            $profile['study_readiness_ms'] = (hrtime(true) - $stageStartedAt) / 1_000_000;
+        } else {
+            $profile['content_qa_skipped'] = true;
+            $profile['study_readiness_skipped'] = true;
+        }
         $report['runtime']['total_runtime_ms'] = round((microtime(true) - $started) * 1000, 2);
         $report['runtime']['collection_reads'] = $reads;
         $profile['repository_analysis_total_ms'] = (hrtime(true) - $startedAtNs) / 1_000_000;
