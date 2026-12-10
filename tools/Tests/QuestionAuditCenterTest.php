@@ -35,6 +35,10 @@ $json = new \App\Storage\JsonStorage($fixture);
 $assert = static function (bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException('Question Audit Center test failed: ' . $message);
 };
+$assert(\App\Services\Study\StudyLibraryService::canonicalLessonSubjectId('mechanical-engineering', 'b644-me-subject-mathematics') === 'mathematics'
+    && \App\Services\Study\StudyLibraryService::canonicalLessonSubjectId('mechanical-engineering', 'b644-me-subject-power-plant-engineering') === 'power-plant-engineering'
+    && \App\Services\Study\StudyLibraryService::canonicalLessonSubjectId('mechanical-engineering', 'b644-me-subject-machine-design-materials-shop-practice') === 'machine-design-materials-shop-practice',
+    'historical ME subject aliases resolve to the matching study library subjects');
 $expectFailure = static function (callable $operation, string $messagePart, string $label) use ($assert): Throwable {
     try { $operation(); }
     catch (Throwable $exception) {
@@ -87,6 +91,15 @@ $punctuationDistinctChoices = $makeQuestion(999013, 'Which punctuation completes
     'The museum opened in 1910 however, its catalog was published in 1912.',
     'The museum opened in 1910, however its catalog was published in 1912.',
 ], 'The museum opened in 1910; however, its catalog was published in 1912.');
+$percentEquivalent = $makeQuestion(999014, 'Which percentage is equal to the calculated decimal?', ['70%', '0.65', '75%', '0.8'], '70%');
+$percentEquivalent['explanation'] = 'The computed decimal is 0.70, which is 70%. The final answer is 70%.';
+$exactDuplicateOne = $makeQuestion(999017, 'What is 2 + 2?', ['4', '3', '5', '6'], '4');
+$exactDuplicateTwo = $makeQuestion(999018, 'What is 2 + 2?', ['4', '3', '5', '6'], '4');
+$reorderedDuplicate = $makeQuestion(999019, 'What is 2 + 2?', ['3', '4', '6', '5'], '4');
+$explicitNumericConflict = $makeQuestion(999015, 'Which value is the result of the stated operation?', ['12', '15', '10', '18'], '12');
+$explicitNumericConflict['explanation'] = 'The final answer is 15.';
+$contrastWordsOnly = $makeQuestion(999016, 'Which limited conclusion is supported by the report?', [$a, $b, $c, $d], $a);
+$contrastWordsOnly['explanation'] = 'The caveat matters, but it does not erase the observation. Thus the conclusion stays limited to the report.';
 $draftQuestion = $makeQuestion(999003, 'Calculate the result from the missing data.', [], 'not-a-choice', 'draft', false);
 $draftQuestion['calculation_required'] = true;
 $questions = [
@@ -103,6 +116,12 @@ $questions = [
     $mathSpacingDuplicate,
     $radicalDistinctChoice,
     $punctuationDistinctChoices,
+    $percentEquivalent,
+    $exactDuplicateOne,
+    $exactDuplicateTwo,
+    $reorderedDuplicate,
+    $explicitNumericConflict,
+    $contrastWordsOnly,
 ];
 $json->replace('questions', $questions);
 $canonicalHash = hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
@@ -131,14 +150,14 @@ $proposalWorkflow->recordRevision($proposalId, $proposalReviewerId, $proposalVer
 
 $audit = new \App\Services\Question\QuestionAuditService($json, $fixture);
 $start = $audit->startRun([], 'all');
-$assert($start['total'] === 289, 'Full inventory did not include all thirteen canonical fixture records plus the 276 pending B695 proposals.');
+$assert($start['total'] === 295, 'Full inventory did not include all nineteen canonical fixture records plus the 276 pending B695 proposals.');
 $run = $start;
 for ($guard = 0; $guard < 20 && $run['status'] === 'RUNNING'; $guard++) $run = $audit->processBatch(250);
-$assert($run['status'] === 'COMPLETED' && $run['processed'] === 289 && $run['failed'] === 0, 'Full synthetic audit did not complete and reconcile.');
+$assert($run['status'] === 'COMPLETED' && $run['processed'] === 295 && $run['failed'] === 0, 'Full synthetic audit did not complete and reconcile.');
 $summary = $audit->summary();
-$assert($summary['audited_questions'] === 289 && $summary['coverage_percent'] === 100.0, 'Audit coverage did not reconcile with the complete inventory: ' . json_encode(['audited' => $summary['audited_questions'], 'coverage' => $summary['coverage_percent'], 'records' => $summary['total_auditable_records'], 'stale' => $summary['stale_questions']]));
-$assert($summary['question_states']['ACTIVE'] === 12 && $summary['question_states']['DRAFT'] === 1 && $summary['question_states']['PENDING_PROPOSAL'] === 276, 'Canonical and pending proposal states were not kept separate.');
-$assert($summary['canonical_questions'] === 13 && $summary['pending_proposals'] === 276 && $summary['total_proposal_revisions'] === 1 && $summary['total_auditable_records'] === 289, 'Canonical questions, proposal records, proposal revisions, and auditable records were conflated.');
+$assert($summary['audited_questions'] === 295 && $summary['coverage_percent'] === 100.0, 'Audit coverage did not reconcile with the complete inventory: ' . json_encode(['audited' => $summary['audited_questions'], 'coverage' => $summary['coverage_percent'], 'records' => $summary['total_auditable_records'], 'stale' => $summary['stale_questions']]));
+$assert($summary['question_states']['ACTIVE'] === 18 && $summary['question_states']['DRAFT'] === 1 && $summary['question_states']['PENDING_PROPOSAL'] === 276, 'Canonical and pending proposal states were not kept separate.');
+$assert($summary['canonical_questions'] === 19 && $summary['pending_proposals'] === 276 && $summary['total_proposal_revisions'] === 1 && $summary['total_auditable_records'] === 295, 'Canonical questions, proposal records, proposal revisions, and auditable records were conflated.');
 $revisedProposalDetail = $audit->questionDetail('9124', 'PENDING_PROPOSAL');
 $assert(is_array($revisedProposalDetail) && str_contains((string) $revisedProposalDetail['question']['question'], '[synthetic audit revision]')
     && (int) ($revisedProposalDetail['raw']['_audit_current_revision_number'] ?? 0) === 1,
@@ -152,12 +171,14 @@ $assert($summary['boards'][0]['label'] !== '' && count($summary['boards']) === 1
 $assert(hash_equals($canonicalHash, hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR))), 'An audit run changed canonical question content.');
 $records = $json->all('question-audit-records');
 $findings = $json->all('question-audit-findings');
-$assert(count($records) === 289 && count(array_unique(array_column($records, 'id'))) === 289, 'Not every fixture question and proposal received one stable audit record.');
+$assert(count($records) === 295 && count(array_unique(array_column($records, 'id'))) === 295, 'Not every fixture question and proposal received one stable audit record.');
 $assert(count(array_filter($records, static function (array $record): bool {
     $checks = array_column((array) ($record['coverage_checks'] ?? []), null, 'check');
     return ($checks['DUPLICATE_SIMILARITY']['status'] ?? '') === 'CHECKED'
-        && ($checks['SOURCE_EVIDENCE']['status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED';
-})) === 289, 'Completed duplicate or source-verification coverage was not persisted on every question record.');
+        && ($checks['SOURCE_EVIDENCE']['status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED'
+        && ($record['academic_verification_status'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED'
+        && ($record['source_verification_status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED';
+})) === 295, 'Completed duplicate or source-verification coverage was not persisted on every question record.');
 $registryCodes = array_column(\App\Services\Question\QuestionAuditService::ruleRegistry(), 'code');
 $findingCodes = array_values(array_unique(array_column($findings, 'code')));
 $assert(count($registryCodes) >= 50 && count($registryCodes) === count(array_unique($registryCodes)), 'The versioned audit registry is incomplete or contains duplicate rule IDs.');
@@ -169,6 +190,19 @@ foreach ($findings as $finding) {
 }
 $findingIds = array_column($findings, 'id');
 $assert(count($findingIds) === count(array_unique($findingIds)), 'Repeated findings accumulated duplicate IDs.');
+$getDuplicateFinding = static function (string $questionId, string $code) use ($findings): ?array {
+    foreach ($findings as $finding) if (($finding['question_id'] ?? '') === $questionId && ($finding['code'] ?? '') === $code) return $finding;
+    return null;
+};
+$exactOneFinding = $getDuplicateFinding('999017', 'EXACT_DUPLICATE');
+$exactTwoFinding = $getDuplicateFinding('999018', 'EXACT_DUPLICATE');
+$reorderedOneFinding = $getDuplicateFinding('999017', 'REORDERED_CHOICE_DUPLICATE');
+$assert(is_array($exactOneFinding) && is_array($exactTwoFinding) && is_array($reorderedOneFinding)
+    && ($exactOneFinding['duplicate_group'] ?? '') === ($exactTwoFinding['duplicate_group'] ?? '')
+    && ($exactOneFinding['duplicate_group'] ?? '') !== ($reorderedOneFinding['duplicate_group'] ?? '')
+    && str_contains((string) ($reorderedOneFinding['evidence'] ?? ''), '999019')
+    && !str_contains((string) ($reorderedOneFinding['evidence'] ?? ''), '999018'),
+    'Exact duplicate groups were incorrectly repeated as reordered-choice warnings.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['code'] ?? '') === 'CONFLICTING_DUPLICATE_ANSWER')) >= 2, 'Reordered duplicate choices with different keyed answers were not surfaced as a review cue.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'INVALID_ANSWER_KEY')) === 1, 'An invalid answer key was not detected.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999003' && ($finding['code'] ?? '') === 'MISSING_EXPLANATION')) === 1, 'A missing explanation was not detected.');
@@ -183,6 +217,10 @@ $assert(count(array_filter($findings, static fn(array $finding): bool => ($findi
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999012' && ($finding['code'] ?? '') === 'DUPLICATE_ANSWER_CHOICES')) === 0, 'A radical sign was stripped so a distinct radical and integer choice were falsely marked as duplicates.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999012' && in_array(($finding['code'] ?? ''), ['EMPTY_CHOICE', 'INVALID_ANSWER_KEY', 'ANSWER_EXPLANATION_CONFLICT_CUE'], true))) === 0, 'A symbolic choice was treated as empty or failed answer-key resolution.');
 $assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999013' && ($finding['code'] ?? '') === 'DUPLICATE_ANSWER_CHOICES')) === 0, 'Punctuation-sensitive grammar choices were falsely marked as duplicates.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999014' && ($finding['code'] ?? '') === 'NUMERIC_EXPLANATION_MISMATCH_CUE')) === 0, 'Equivalent decimal and percentage expressions were falsely marked as a numeric conflict.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999015' && ($finding['code'] ?? '') === 'NUMERIC_EXPLANATION_MISMATCH_CUE')) === 1, 'An explicit final numeric result that differs from the keyed answer was not surfaced.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => ($finding['question_id'] ?? '') === '999016' && ($finding['code'] ?? '') === 'EXPLANATION_CONTRADICTION_REVIEW')) === 0, 'Contrast and conclusion words alone were falsely treated as a contradiction.');
+$assert(count(array_filter($findings, static fn(array $finding): bool => in_array(($finding['code'] ?? ''), ['QUALIFIED_CONTENT_REVIEW', 'SOURCE_CLAIM_REVIEW_REQUIRED'], true))) === 0, 'Generic unverified academic/source obligations were emitted as per-question actionable findings.');
 $equivalentConflict = array_filter($findings, static fn(array $finding): bool => in_array(($finding['question_id'] ?? ''), ['999004', '999005'], true) && ($finding['code'] ?? '') === 'CONFLICTING_DUPLICATE_ANSWER');
 $assert($equivalentConflict === [], 'Equivalent correct choices represented by answer text and option letter were falsely labeled conflicting.');
 $numericRecord = $json->find('question-audit-records', 'qar-' . hash('sha256', 'CANONICAL:999008'));
@@ -208,6 +246,8 @@ $assert(($ruleChangeRecord['audit_version'] ?? '') === \App\Services\Question\Qu
     && !isset($ruleChangeFinding['stale_from_status']), 'A rules-only re-audit left coverage pending or reopened an unchanged finding.');
 $page = $audit->findingsPage(['category' => 'DUPLICATE_SIMILARITY', 'per_page' => 10, 'page' => 1, 'sort' => 'SEVERITY']);
 $assert($page['total'] > 0 && count($page['items']) <= 10, 'Duplicate findings filters or pagination did not work.');
+$sourceTasks = $audit->findingsPage(['queue' => 'SOURCE_TASKS', 'status' => 'OPEN', 'per_page' => 100]);
+$assert($sourceTasks['total'] > 0 && count(array_filter($sourceTasks['items'], static fn(array $row): bool => ($row['category'] ?? '') !== 'SOURCE_EVIDENCE' || ($row['code'] ?? '') === 'SOURCE_CLAIM_REVIEW_REQUIRED')) === 0, 'The specific source-task queue included generic unverified-status cues or non-source findings.');
 $export = $audit->findingsForExport([], ['CANONICAL:999001']);
 $assert($export !== [] && count(array_filter($export, static fn(array $row): bool => ($row['question_id'] ?? '') === '999001')) > 0, 'Selected question export did not resolve by question and source ID.');
 $detail = $audit->questionDetail('999001', 'CANONICAL');
@@ -226,11 +266,13 @@ $assert($categoryPage['total'] > 0 && ($json->find('question-audit-review-state'
 
 $recordId = 'qar-' . hash('sha256', 'CANONICAL:999001');
 $record = $json->find('question-audit-records', $recordId);
-$qualifiedFinding = null;
-foreach ($json->all('question-audit-findings') as $finding) if (($finding['question_key'] ?? '') === 'CANONICAL:999001' && ($finding['code'] ?? '') === 'QUALIFIED_CONTENT_REVIEW') { $qualifiedFinding = $finding; break; }
-$assert(is_array($record) && is_array($qualifiedFinding), 'Question-level academic review record was not created.');
+$sourceFinding = null;
+foreach ($json->all('question-audit-findings') as $finding) if (($finding['question_key'] ?? '') === 'CANONICAL:999001' && ($finding['code'] ?? '') === 'MISSING_SOURCE_REFERENCE') { $sourceFinding = $finding; break; }
+$assert(is_array($record) && is_array($sourceFinding) && ($record['academic_verification_status'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED', 'Question-level academic/source review obligations or specific source findings were not recorded.');
 $audit->reviewAction('CANONICAL:999001', 'MARK_REVIEW', 'local-developer', []);
-$expectFailure(fn() => $audit->reviewAction('CANONICAL:999001', 'RESOLVE', 'unqualified-reviewer', ['finding_id' => $qualifiedFinding['id'], 'reason' => 'Synthetic test review without authorization.']), 'REVIEWER_NOT_AUTHORIZED', 'unqualified finding closure');
+$expectFailure(fn() => $audit->reviewAction('CANONICAL:999001', 'RESOLVE', 'unqualified-reviewer', ['finding_id' => $sourceFinding['id'], 'reason' => 'Synthetic test review without authorization.']), 'REVIEWER_NOT_AUTHORIZED', 'unqualified finding closure');
+$expectFailure(fn() => $audit->reviewAction('CANONICAL:999001', 'VERIFY_ACADEMICALLY', 'unqualified-reviewer', ['reason' => 'Synthetic test verification without authorization, with enough text.', 'source_basis' => 'Synthetic test source identifier, section 2, paragraph 3.']), 'REVIEWER_NOT_AUTHORIZED', 'unqualified academic verification');
+$expectFailure(fn() => $audit->reviewAction('CANONICAL:999001', 'VERIFY_SOURCE', 'unqualified-reviewer', ['source_title' => 'Synthetic fixture', 'source_section' => 'Section 1', 'source_edition' => 'Test edition', 'verification_date' => gmdate('Y-m-d'), 'verification_outcome' => 'SUPPORTS', 'source_evidence' => 'Synthetic evidence with enough length for validation only.', 'remaining_uncertainty' => 'Synthetic test only.']), 'REVIEWER_NOT_AUTHORIZED', 'unauthorized source verification');
 $reviewerId = 'account-' . bin2hex(random_bytes(16));
 $reviewerGrant = [
     'id' => 'audit-test-reviewer-grant', 'account_id' => $reviewerId, 'authorization_status' => 'ACTIVE',
@@ -242,9 +284,25 @@ $json->replace('academic-reviewer-authorizations', [$reviewerGrant]);
 $questionTwoFindings = array_values(array_filter($json->all('question-audit-findings'), static fn(array $finding): bool => ($finding['question_key'] ?? '') === 'CANONICAL:999002' && ($finding['status'] ?? '') === 'OPEN'));
 $reviewFinding = $questionTwoFindings[0] ?? null;
 $assert(is_array($reviewFinding), 'A synthetic open finding was unavailable for reviewer-action coverage.');
+$detailBeforeReviewerAssignment = $audit->questionDetail('999002', 'CANONICAL');
+if (!is_array($detailBeforeReviewerAssignment)) throw new RuntimeException('Question Audit Center test failed: uncached question detail was unavailable.');
 $audit->reviewAction('CANONICAL:999002', 'ASSIGN', $reviewerId, ['assigned_reviewer' => $reviewerId]);
+$detailAfterReviewerAssignment = $audit->questionDetail('999002', 'CANONICAL');
+$assert(($detailAfterReviewerAssignment['review_state']['assigned_reviewer'] ?? '') === $reviewerId, 'Question detail cache did not invalidate after reviewer assignment.');
 $audit->reviewAction('CANONICAL:999002', 'NOTE', 'local-developer', ['reason' => 'Synthetic reviewer note for workflow coverage.']);
 $audit->reviewAction('CANONICAL:999002', 'REQUEST_SOURCE', 'local-developer', []);
+$sourceReview = $audit->reviewAction('CANONICAL:999002', 'VERIFY_SOURCE', $reviewerId, [
+    'source_title' => 'Synthetic test-only source', 'document_id' => 'SYNTHETIC-NOT-A-REAL-CITATION',
+    'source_section' => 'Synthetic section 1', 'source_edition' => 'Fixture edition 1',
+    'verification_date' => gmdate('Y-m-d'), 'verification_outcome' => 'SUPPORTS',
+    'source_evidence' => 'Synthetic test evidence used only to validate secure evidence persistence.',
+    'remaining_uncertainty' => 'This synthetic record verifies workflow fields only.',
+]);
+$sourceAuditRecord = $json->find('question-audit-records', 'qar-' . hash('sha256', 'CANONICAL:999002'));
+$assert(($sourceReview['source_status'] ?? '') === 'SOURCE_VERIFIED'
+    && count($sourceReview['source_verifications'] ?? []) === 1
+    && ($sourceAuditRecord['source_verification_status'] ?? '') === 'HUMAN_VERIFIED'
+    && ($sourceAuditRecord['source_verification']['document_id'] ?? '') === 'SYNTHETIC-NOT-A-REAL-CITATION', 'Qualified source verification evidence was not persisted on the question record.');
 $audit->reviewAction('CANONICAL:999002', 'DISMISS', $reviewerId, ['finding_id' => $reviewFinding['id'], 'reason' => 'Synthetic false-positive dismissal with documented fixture rationale.']);
 $dismissed = $json->find('question-audit-findings', (string) $reviewFinding['id']);
 $assert(($dismissed['status'] ?? '') === 'DISMISSED', 'A reviewer justification did not dismiss the selected finding.');
@@ -256,8 +314,17 @@ $resolvedFinding = $json->find('question-audit-findings', (string) $reviewFindin
 $reviewState = $json->find('question-audit-review-state', 'CANONICAL:999002');
 $assert(($resolvedFinding['status'] ?? '') === 'RESOLVED'
     && ($reviewState['assigned_reviewer'] ?? '') === $reviewerId
-    && ($reviewState['source_status'] ?? '') === 'SOURCE_VERIFICATION_REQUIRED'
+    && ($reviewState['source_status'] ?? '') === 'SOURCE_VERIFIED'
     && count($reviewState['notes'] ?? []) === 1, 'Reviewer assignment, note, source request, or resolution history was not retained.');
+$sourceRerun = $audit->startRun(['question_id' => '999002', 'source' => 'CANONICAL'], 'question', ['999002']);
+while ($sourceRerun['status'] === 'RUNNING') $sourceRerun = $audit->processBatch(1);
+$sourceAuditRecord = $json->find('question-audit-records', 'qar-' . hash('sha256', 'CANONICAL:999002'));
+$assert(($sourceAuditRecord['source_verification_status'] ?? '') === 'HUMAN_VERIFIED'
+    && ($sourceAuditRecord['source_verification']['content_fingerprint'] ?? '') === ($sourceAuditRecord['content_fingerprint'] ?? ''), 'An unchanged-content audit did not preserve fingerprint-bound source verification.');
+$sourceVerifiedPage = $audit->questionsPage(['verification_state' => 'SOURCE_CHECK_COMPLETED', 'question_per_page' => 10]);
+$sourceSummary = $audit->summary();
+$assert($sourceVerifiedPage['total'] === 1 && $sourceSummary['source_checks_completed'] === 1
+    && $sourceSummary['questions_requiring_source_verification'] === 294, 'Question-level source verification progress did not reconcile after the qualified source check.');
 $audit->reviewAction('CANONICAL:999001', 'VERIFY_ACADEMICALLY', $reviewerId, [
     'reason' => 'Synthetic fixture verification records a bounded evidence-based academic decision for this test question.',
     'source_basis' => 'Synthetic test source, section 2, paragraph 3; no real academic conclusion is asserted.',
@@ -280,7 +347,7 @@ while ($incremental['status'] === 'RUNNING') $incremental = $audit->processBatch
 $record = $json->find('question-audit-records', $recordId);
 $assert(($record['academic_verification_status'] ?? '') === 'QUALIFIED_REVIEW_REQUIRED' && empty($record['human_verified']), 'A content change retained a verification bound to the previous fingerprint.');
 $reopened = array_values(array_filter($json->all('question-audit-findings'), static fn(array $finding): bool => ($finding['question_key'] ?? '') === 'CANONICAL:999001' && ($finding['code'] ?? '') === 'QUALIFIED_CONTENT_REVIEW'));
-$assert(($reopened[0]['status'] ?? '') === 'REOPENED', 'A previously resolved finding did not reopen when its content fingerprint changed.');
+$assert($reopened === [], 'A generic academic-status finding reappeared after the question-level obligation migration.');
 
 $subjectScoped = $audit->startRun(['subject' => 'english'], 'subject');
 $subjectItems = array_values(array_filter($json->all('question-audit-run-items'), static fn(array $item): bool => ($item['run_id'] ?? '') === ($subjectScoped['run_id'] ?? '')));

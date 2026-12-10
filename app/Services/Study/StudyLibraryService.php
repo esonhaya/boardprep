@@ -8,6 +8,15 @@ use App\Core\App;
 
 final class StudyLibraryService
 {
+    /** @var array<string, array<string, string>> */
+    private const HISTORICAL_SUBJECT_ALIASES = [
+        'mechanical-engineering' => [
+            'b644-me-subject-mathematics' => 'mathematics',
+            'b644-me-subject-power-plant-engineering' => 'power-plant-engineering',
+            'b644-me-subject-machine-design-materials-shop-practice' => 'machine-design-materials-shop-practice',
+        ],
+    ];
+
     private static ?\App\Services\Question\QuestionEligibilityIndex $eligibilityIndex = null;
     private static ?array $questionIndex = null;
     private static ?array $examAliasIndex = null;
@@ -82,6 +91,8 @@ final class StudyLibraryService
     {
         $boardId = strtolower(trim($boardId));
         $subjectId = strtolower(trim($subjectId));
+        $historicalAlias = self::HISTORICAL_SUBJECT_ALIASES[$boardId][$subjectId] ?? null;
+        if (is_string($historicalAlias)) return $historicalAlias;
         if ($boardId === '' || $subjectId === ''
             || \App\Services\Shared\TaxonomyStorageService::find('subjects', $subjectId) !== null) {
             return $subjectId;

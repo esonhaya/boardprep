@@ -49,13 +49,12 @@ class DeveloperToolsController extends BaseDeveloperController
 
     public static function index(): void
     {
-
-        $audit =
-            \QuestionAuditService::summary();
-
-        $results = [];
-
         $action = Request::queryString("action");
+        // The legacy summary is only consumed by the explicit Analyze action.
+        // Running it on every dashboard visit repeated several full question-bank
+        // scans before the dashboard's own repository health report was built.
+        $audit = $action === 'analyze' ? \QuestionAuditService::summary() : [];
+        $results = [];
 
         switch (
             $action
@@ -91,7 +90,7 @@ class DeveloperToolsController extends BaseDeveloperController
 
         }
 
-        $contentPriorities = ContentPriorityService::analyzeRepository();
+        $contentPriorities = ContentPriorityService::dashboardSummary();
         $contentIntegrity = $contentPriorities['integrity'] ?? ContentIntegrityService::analyzeRepository();
         $portfolio = $contentIntegrity['portfolio'];
         $integrityIssueCount = array_sum(array_map('count', array_filter($contentIntegrity['failures'] ?? [], 'is_array')));

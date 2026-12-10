@@ -17,7 +17,8 @@ $local = ['REMOTE_ADDR' => '127.0.0.1'];
 $remote = ['REMOTE_ADDR' => '192.0.2.42'];
 
 $page = $http->request('GET', '/question-audit', [], [], $local);
-if ($page['status'] !== 200 || !str_contains($page['output'], 'Question Audit Center')) {
+if ($page['status'] !== 200 || !str_contains($page['output'], 'Question Audit Center')
+    || !str_contains($page['output'], 'data-batch-size="' . \App\Services\Question\QuestionAuditService::BATCH_SIZE . '"')) {
     throw new RuntimeException('Loopback developer access could not load the Question Audit Center.');
 }
 $questions = json_decode((string) file_get_contents($http->storagePath() . '/questions.json'), true);
@@ -25,17 +26,34 @@ $question = is_array($questions) ? reset($questions) : null;
 if (!is_array($question) || !isset($question['id'])) {
     throw new RuntimeException('The isolated HTTP fixture has no question for the audit detail route.');
 }
+$storage = new \App\Storage\JsonStorage($http->storagePath());
+$question['content_blocks'] = [[
+    'type' => 'table', 'columns' => ['Completed tasks', 'Assigned tasks'], 'rows' => [['7', '10']],
+]];
+foreach ($questions as &$questionRow) {
+    if ((string) ($questionRow['id'] ?? '') === (string) $question['id']) $questionRow = $question;
+}
+unset($questionRow);
+foreach ([999001, 999002] as $fixtureId) {
+    $auditFixture = $question;
+    $auditFixture['id'] = $fixtureId;
+    $auditFixture['question'] = 'HTTP audit resume fixture ' . $fixtureId;
+    $questions[] = $auditFixture;
+}
+$storage->replace('questions', $questions);
 unset($questions);
 $detail = $http->request('GET', '/question-audit/question', [
     'id' => (string) $question['id'], 'source' => 'CANONICAL',
 ], [], $local);
 if ($detail['status'] !== 200 || !str_contains($detail['output'], 'Current answer key')
     || !str_contains($detail['output'], 'Automated findings and historical review')
+    || !str_contains($detail['output'], 'Supporting material')
+    || !str_contains($detail['output'], 'Completed tasks')
+    || !str_contains($detail['output'], '>7</td>')
     || str_contains($detail['output'], 'AUDIT_OPERATION_FAILED')) {
     throw new RuntimeException('The local question audit detail view could not render the inspected question (HTTP '
         . $detail['status'] . '): ' . substr(strip_tags($detail['output']), 0, 360));
 }
-$storage = new \App\Storage\JsonStorage($http->storagePath());
 $storage->replace('question-audit-findings', [[
     'id' => 'finding-export-fixture', 'question_key' => 'CANONICAL:' . (string) $question['id'],
     'question_id' => (string) $question['id'], 'source' => 'CANONICAL', 'approval_state' => 'ACTIVE',
@@ -106,6 +124,56 @@ if ($correctionResponse['status'] !== 303 || !str_contains((string) $correctionR
     || hash('sha256', json_encode($afterSynthetic, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)) !== $originalSyntheticHash) {
     throw new RuntimeException('The website correction route failed to create an unapproved proposal without changing canonical question content (HTTP '
         . $correctionResponse['status'] . ', location ' . (string) $correctionResponse['location'] . ').');
+}
+$canonicalBankBeforeAuditRun = hash('sha256', json_encode($storage->all('questions'), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+$auditRunResponse = $http->request('POST', '/question-audit/run', [], [
+    'csrf_token' => html_entity_decode($csrfMatch[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+    'mode' => 'question', 'selected_ids' => ['CANONICAL:999001', 'CANONICAL:999002'],
+], $local, $browserCookies);
+$auditRunPayload = json_decode((string) $auditRunResponse['output'], true);
+if ($auditRunResponse['status'] !== 200 || empty($auditRunPayload['ok'])
+    || (int) ($auditRunPayload['run']['total'] ?? 0) !== 2) {
+    throw new RuntimeException('The authorized website could not start a bounded two-question audit run (HTTP '
+        . $auditRunResponse['status'] . ', response ' . substr((string) $auditRunResponse['output'], 0, 500) . ').');
+}
+$siteAuditRunId = (string) ($auditRunPayload['run']['run_id'] ?? '');
+$firstAuditBatch = $http->request('POST', '/question-audit/process', [], [
+    'csrf_token' => html_entity_decode($csrfMatch[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), 'limit' => '1',
+], $local, $browserCookies);
+$firstAuditPayload = json_decode((string) $firstAuditBatch['output'], true);
+if ($firstAuditBatch['status'] !== 200 || empty($firstAuditPayload['ok'])
+    || ($firstAuditPayload['run']['status'] ?? '') !== 'RUNNING'
+    || (int) ($firstAuditPayload['run']['processed'] ?? 0) !== 1) {
+    throw new RuntimeException('The website did not report partial progress for the bounded audit run.');
+}
+$cancelAuditResponse = $http->request('POST', '/question-audit/cancel', [], [
+    'csrf_token' => html_entity_decode($csrfMatch[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+], $local, $browserCookies);
+$cancelAuditPayload = json_decode((string) $cancelAuditResponse['output'], true);
+if ($cancelAuditResponse['status'] !== 200 || empty($cancelAuditPayload['ok'])
+    || ($cancelAuditPayload['run']['status'] ?? '') !== 'CANCELLED') {
+    throw new RuntimeException('The website did not persist the interrupted audit checkpoint.');
+}
+$resumedAuditPayload = null;
+for ($guard = 0; $guard < 6; $guard++) {
+    $resumeResponse = $http->request('POST', '/question-audit/process', [], [
+        'csrf_token' => html_entity_decode($csrfMatch[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'), 'limit' => '1',
+    ], $local, $browserCookies);
+    $resumedAuditPayload = json_decode((string) $resumeResponse['output'], true);
+    if ($resumeResponse['status'] !== 200 || empty($resumedAuditPayload['ok'])) {
+        throw new RuntimeException('The website could not resume the interrupted audit checkpoint.');
+    }
+    if (($resumedAuditPayload['run']['status'] ?? '') === 'COMPLETED') break;
+}
+$canonicalBankAfterAuditRun = hash('sha256', json_encode($storage->all('questions'), JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+if (($resumedAuditPayload['run']['status'] ?? '') !== 'COMPLETED'
+    || (int) ($resumedAuditPayload['run']['processed'] ?? 0) !== 2
+    || (int) ($resumedAuditPayload['run']['duplicate_processed'] ?? 0) !== 2
+    || (int) ($resumedAuditPayload['run']['failed'] ?? -1) !== 0
+    || (int) ($resumedAuditPayload['run']['resume_count'] ?? 0) !== 1
+    || $canonicalBankAfterAuditRun !== $canonicalBankBeforeAuditRun) {
+    throw new RuntimeException('The website resume flow did not reconcile the two-record audit without changing canonical content (run '
+        . $siteAuditRunId . ').');
 }
 $deniedPage = $http->request('GET', '/question-audit', [], [], $remote);
 if ($deniedPage['status'] !== 404) {

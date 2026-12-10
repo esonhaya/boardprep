@@ -11,6 +11,11 @@ $csrf = (string) ($csrfToken ?? '');
 $returnUrl = (string) ($returnUrl ?? '/question-audit');
 $sourceIds = array_values(array_map('strval', (array) ($q['source_ids'] ?? [])));
 $choices = is_array($q['choices'] ?? null) ? $q['choices'] : [];
+$contentBlocks = array_values(array_filter((array) ($raw['proposed_question']['content_blocks'] ?? $raw['content_blocks'] ?? []), 'is_array'));
+$localAssetUrl = static function (mixed $asset): string {
+    if (!is_string($asset) || preg_match('/\Aassets\/[A-Za-z0-9._\/-]+\z/', $asset) !== 1 || str_contains($asset, '..')) return '';
+    return '/' . implode('/', array_map('rawurlencode', explode('/', $asset)));
+};
 $notice = (string) ($notice ?? '');
 $form = static function (string $action, string $questionId, string $source, string $returnUrl) use ($escape, $csrf, $detail): void { ?><form method="post" action="<?= $escape($action) ?>"><input type="hidden" name="csrf_token" value="<?= $escape($csrf) ?>"><input type="hidden" name="question_id" value="<?= $escape($questionId) ?>"><input type="hidden" name="question_key" value="<?= $escape($detail['question_key'] ?? '') ?>"><input type="hidden" name="source" value="<?= $escape($source) ?>"><input type="hidden" name="return" value="<?= $escape($returnUrl) ?>"><?php };
 ?>
@@ -22,6 +27,26 @@ $form = static function (string $action, string $questionId, string $source, str
         <section class="card" aria-labelledby="audit-question-content-heading">
             <h2 id="audit-question-content-heading">Current question content</h2>
             <p class="audit-question-stem"><?= nl2br($escape($q['question'] ?? '')) ?></p>
+            <?php if ($contentBlocks !== []): ?><section class="audit-supporting-content" aria-labelledby="audit-supporting-content-heading"><h3 id="audit-supporting-content-heading">Supporting material</h3>
+                <?php foreach ($contentBlocks as $block): $blockType = strtolower((string) ($block['type'] ?? '')); ?>
+                    <?php if ($blockType === 'table'):
+                        $columns = array_values(array_filter((array) ($block['columns'] ?? []), 'is_scalar'));
+                        $rows = array_values(array_filter((array) ($block['rows'] ?? []), 'is_array'));
+                    ?>
+                        <div class="audit-table-scroll" role="region" aria-label="Question data table" tabindex="0"><table class="audit-supporting-table"><thead><tr><?php foreach ($columns as $column): ?><th scope="col"><?= $escape($column) ?></th><?php endforeach; ?></tr></thead><tbody>
+                            <?php foreach ($rows as $row): ?><tr><?php foreach (array_values($row) as $cell): ?><td><?= nl2br($escape($cell)) ?></td><?php endforeach; ?></tr><?php endforeach; ?>
+                        </tbody></table></div>
+                    <?php elseif ($blockType === 'figure'):
+                        $assetUrl = $localAssetUrl($block['asset'] ?? null);
+                    ?>
+                        <figure class="audit-supporting-figure"><?php if ($assetUrl !== ''): ?><img src="<?= $escape($assetUrl) ?>" alt="<?= $escape($block['alt'] ?? 'Supporting question figure') ?>" loading="lazy"><?php else: ?><p class="muted">The referenced supporting figure could not be rendered from a safe local asset path.</p><?php endif; ?><?php if (trim((string) ($block['caption'] ?? '')) !== ''): ?><figcaption><?= $escape($block['caption']) ?></figcaption><?php endif; ?></figure>
+                    <?php elseif ($blockType === 'text'): ?>
+                        <div class="audit-supporting-text"><?php if (trim((string) ($block['label'] ?? '')) !== ''): ?><strong><?= $escape($block['label']) ?></strong><?php endif; ?><p><?= nl2br($escape($block['value'] ?? '')) ?></p></div>
+                    <?php elseif ($blockType === 'equation'): ?>
+                        <div class="audit-supporting-equation"><code><?= $escape($block['value'] ?? $block['fallback'] ?? '') ?></code><?php if (trim((string) ($block['fallback'] ?? '')) !== '' && ($block['fallback'] ?? '') !== ($block['value'] ?? '')): ?><p class="muted"><?= $escape($block['fallback']) ?></p><?php endif; ?></div>
+                    <?php endif; ?>
+                <?php endforeach; ?>
+            </section><?php endif; ?>
             <ol class="audit-choice-list" type="A"><?php foreach ($choices as $choice): ?><li><?= nl2br($escape($choice['text'] ?? '')) ?></li><?php endforeach; ?></ol>
             <p class="audit-key-answer"><strong>Current answer key:</strong> <?= nl2br($escape($q['answer'] ?? '')) ?></p>
             <h3>Explanation</h3><p><?= nl2br($escape($q['explanation'] ?? '')) ?: '<span class="muted">No explanation in the source record.</span>' ?></p>
@@ -54,6 +79,8 @@ $form = static function (string $action, string $questionId, string $source, str
         <section class="card"><h2>Reviewer actions</h2>
             <?php $form('/question-audit/review', (string) ($q['question_id'] ?? ''), $source, $returnUrl); ?><button class="button button-outline" name="action" value="MARK_REVIEW">Mark for academic review</button></form>
             <?php $form('/question-audit/review', (string) ($q['question_id'] ?? ''), $source, $returnUrl); ?><button class="button button-outline" name="action" value="REQUEST_SOURCE">Request source verification</button></form>
+            <?php $form('/question-audit/review', (string) ($q['question_id'] ?? ''), $source, $returnUrl); ?><h3>Record source verification</h3><label>Source title<input name="source_title" maxlength="240" placeholder="Official source title"></label><label>Document identifier<input name="document_id" maxlength="160" placeholder="Act number, standard, edition, or stable document ID"></label><label>Source URL<input name="source_url" type="url" maxlength="500" placeholder="https://…"></label><label>Relevant section or locator<input name="source_section" maxlength="240" required></label><label>Edition or effective date<input name="source_edition" maxlength="120" required></label><label>Verification date<input name="verification_date" type="date" value="<?= $escape(gmdate('Y-m-d')) ?>" required></label><label>Source outcome<select name="verification_outcome" required><option value="SUPPORTS">Source supports the recorded claim</option><option value="CONTRADICTS">Source contradicts the recorded claim</option><option value="INCONCLUSIVE">Source does not settle the claim</option></select></label><label>Evidence from the inspected source<textarea name="source_evidence" minlength="30" maxlength="1600" required></textarea></label><label>Remaining uncertainty<textarea name="remaining_uncertainty" minlength="5" maxlength="800" required></textarea></label><button class="button button-outline" name="action" value="VERIFY_SOURCE">Save source verification record</button></form>
+            <p>Requires an active reviewer authorization with SOURCE_REVIEW scope. A source check records whether the citation supports the claim; it does not approve the question or answer.</p>
             <?php $form('/question-audit/review', (string) ($q['question_id'] ?? ''), $source, $returnUrl); ?><label>Assign reviewer ID<input name="assigned_reviewer" maxlength="120" value="<?= $escape($review['assigned_reviewer'] ?? '') ?>" required></label><button class="button button-outline" name="action" value="ASSIGN">Assign reviewer</button></form>
             <?php $form('/question-audit/review', (string) ($q['question_id'] ?? ''), $source, $returnUrl); ?><label>Reviewer note<textarea name="reason" maxlength="1200" required></textarea></label><button class="button button-outline" name="action" value="NOTE">Save reviewer note</button></form>
             <?php if ($source === 'CANONICAL' && !empty($record['content_fingerprint'])): ?>
@@ -69,6 +96,7 @@ $form = static function (string $action, string $questionId, string $source, str
                 <?php foreach ((array) ($detail['source_records'] ?? []) as $sourceRecord): $url = (string) ($sourceRecord['url'] ?? ''); $safeUrl = preg_match('/\Ahttps?:\/\//i', $url) === 1; ?><article class="audit-source-ref"><h3><?= $escape($sourceRecord['title'] ?? $sourceRecord['id'] ?? '') ?></h3><p><?= $escape($sourceRecord['authority'] ?? '') ?> · <?= $escape($sourceRecord['version'] ?? $sourceRecord['publication_date'] ?? '') ?></p><p>ID: <code><?= $escape($sourceRecord['id'] ?? '') ?></code></p><?php if ($safeUrl): ?><a href="<?= $escape($url) ?>" target="_blank" rel="noopener noreferrer">Open registered source</a><?php endif; ?><p>Reference presence or URL availability does not establish claim support. No external source content was verified by this audit.</p></article><?php endforeach; ?>
             <?php endif; ?>
             <?php if (is_array($raw['references'] ?? null) && $raw['references'] !== []): ?><ul><?php foreach ($raw['references'] as $reference): ?><li><?= $escape($reference) ?></li><?php endforeach; ?></ul><?php endif; ?>
+            <?php if (($review['source_verifications'] ?? []) !== []): ?><h3>Recorded source checks</h3><?php foreach (array_reverse((array) $review['source_verifications']) as $sourceCheck): ?><article class="audit-source-ref"><strong><?= $escape($sourceCheck['source_title'] ?? $sourceCheck['document_id'] ?? 'Source') ?></strong><p><?= $escape($sourceCheck['section'] ?? '') ?> · <?= $escape($sourceCheck['edition_or_effective_date'] ?? '') ?> · verified <?= $escape($sourceCheck['verification_date'] ?? '') ?> by <?= $escape($sourceCheck['reviewer_id'] ?? '') ?></p><p>Outcome: <?= $escape($sourceCheck['outcome'] ?? '') ?><?= !empty($sourceCheck['source_url']) ? ' · ' . $escape($sourceCheck['source_url']) : '' ?></p><p><strong>Evidence:</strong> <?= $escape($sourceCheck['evidence'] ?? '') ?></p><p><strong>Remaining uncertainty:</strong> <?= $escape($sourceCheck['remaining_uncertainty'] ?? '') ?></p><?php if (($sourceCheck['content_fingerprint'] ?? '') !== ($record['content_fingerprint'] ?? '')): ?><p class="audit-error">This evidence belongs to an older question fingerprint and needs rechecking.</p><?php endif; ?></article><?php endforeach; ?><?php endif; ?>
         </section>
         <section class="card"><h2>Prior audits and reviewer notes</h2>
             <?php if (($record['history'] ?? []) === []): ?><p>No earlier audit version is recorded.</p><?php else: ?><ol class="audit-history-list"><?php foreach (array_reverse((array) $record['history']) as $old): ?><li><?= $escape($old['audited_at'] ?? '') ?> · rules <?= $escape($old['audit_version'] ?? '') ?> · fingerprint <code><?= $escape($old['fingerprint'] ?? '') ?></code></li><?php endforeach; ?></ol><?php endif; ?>

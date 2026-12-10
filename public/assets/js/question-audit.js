@@ -13,6 +13,7 @@
   const start = document.getElementById('audit-start-button');
   const csrf = form.querySelector('[name="csrf_token"]')?.value || '';
   const ruleVersionMismatch = panel.dataset.ruleMismatch === '1';
+  const batchSize = Math.max(1, Number.parseInt(panel.dataset.batchSize || '100', 10) || 100);
   let cancelRequested = false;
 
   const post = async (url, values = {}) => {
@@ -92,7 +93,7 @@
     let run = initial;
     show(run);
     while (run.status === 'RUNNING' && !cancelRequested) {
-      const payload = await post('/question-audit/process', { limit: '100' });
+      const payload = await post('/question-audit/process', { limit: String(batchSize) });
       run = payload.run;
       show(run);
       await new Promise((resolve) => window.setTimeout(resolve, 30));
@@ -124,7 +125,7 @@
     try {
       resume.disabled = true;
       error.textContent = '';
-      const payload = await post('/question-audit/process', { limit: '100' });
+      const payload = await post('/question-audit/process', { limit: String(batchSize) });
       await continueRun(payload.run);
       window.location.reload();
     } catch (exception) {

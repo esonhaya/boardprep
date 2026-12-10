@@ -12,6 +12,10 @@ class JsonStorage implements StorageInterface
 {
     private string $storagePath;
     private string $primaryKey;
+    /** @var array<string, array{signature:string, records:list<mixed>}> */
+    private array $collectionCache = [];
+    /** @var array<string, array{signature:string, fields:array<string,array<string,list<array{0:int,1:int}>>>}> */
+    private array $collectionIndexCache = [];
 
     public function __construct(string $storagePath, string $primaryKey = 'id')
     {
@@ -56,7 +60,13 @@ class JsonStorage implements StorageInterface
     private function readCollection(string $collection): array
     {
         $this->ensureCollectionExists($collection);
-        $contents = file_get_contents($this->collectionPath($collection));
+        $path = $this->collectionPath($collection);
+        $signature = $this->collectionSignature($path);
+        if (isset($this->collectionCache[$collection])
+            && $this->collectionCache[$collection]['signature'] === $signature) {
+            return $this->collectionCache[$collection]['records'];
+        }
+        $contents = file_get_contents($path);
 
         if ($contents === false) {
             throw new StorageException(
@@ -80,7 +90,210 @@ class JsonStorage implements StorageInterface
             );
         }
 
+        $signatureAfterRead = $this->collectionSignature($path);
+        if ($signatureAfterRead === $signature) {
+            $this->collectionCache[$collection] = ['signature' => $signature, 'records' => $data];
+        }
+
         return $data;
+    }
+
+    private function collectionSignature(string $path): string
+    {
+        clearstatcache(true, $path);
+        $stat = @stat($path);
+        if (!is_array($stat)) return 'MISSING';
+        return implode(':', [
+            (string) ($stat['dev'] ?? ''), (string) ($stat['ino'] ?? ''),
+            (string) ($stat['size'] ?? ''), (string) ($stat['mtime'] ?? ''),
+            (string) ($stat['ctime'] ?? ''),
+        ]);
+    }
+
+    /** @return list<array{0:int,1:int}>|null Null means this collection/field is not indexed. */
+    private function indexedOffsets(string $collection, string $field, string $value): ?array
+    {
+        $allowed = [$this->primaryKey];
+        if ($collection === 'question-audit-findings') $allowed = array_merge($allowed, ['question_key', 'duplicate_group']);
+        if (!in_array($field, $allowed, true)) return null;
+        $path = $this->collectionPath($collection);
+        if (!is_file($path) || (int) @filesize($path) < 1_000_000) return null;
+        // Large audit/question collections are much faster and more reliable
+        // through PHP's native decoder than rebuilding a byte-offset index by
+        // scanning every character inside a shared-hosting request. A matching
+        // persisted index is still used when available.
+        $allowIndexBuild = !in_array($collection, ['questions', 'question-audit-records', 'question-audit-findings'], true);
+        $index = $this->collectionIndex($collection, $allowIndexBuild);
+        if (!is_array($index)) return null;
+        $offsets = $index['fields'][$field][$value] ?? [];
+        return is_array($offsets) ? $offsets : [];
+    }
+
+    /** @return array{signature:string,fields:array<string,array<string,list<array{0:int,1:int}>>>}|null */
+    private function collectionIndex(string $collection, bool $allowBuild = true): ?array
+    {
+        $path = $this->collectionPath($collection);
+        $signature = $this->collectionSignature($path);
+        if (isset($this->collectionIndexCache[$collection]) && $this->collectionIndexCache[$collection]['signature'] === $signature) {
+            return $this->collectionIndexCache[$collection];
+        }
+        $directory = $this->indexDirectory();
+        if ($directory === null) return null;
+        $indexPath = $directory . DIRECTORY_SEPARATOR . 'json-index-' . hash('sha256', $collection) . '.json';
+        if (is_file($indexPath)) {
+            try {
+                $cached = json_decode((string) file_get_contents($indexPath), true, 512, JSON_THROW_ON_ERROR);
+                if (is_array($cached) && ($cached['signature'] ?? '') === $signature && is_array($cached['fields'] ?? null)) {
+                    return $this->collectionIndexCache[$collection] = $cached;
+                }
+            } catch (\Throwable) {
+                // Regenerate an unreadable derived index from its source collection.
+            }
+        }
+        if (!$allowBuild) return null;
+
+        $raw = @file_get_contents($path);
+        if (!is_string($raw)) return null;
+        $fields = [];
+        $indexedFields = [$this->primaryKey];
+        if ($collection === 'question-audit-findings') $indexedFields = array_merge($indexedFields, ['question_key', 'duplicate_group']);
+        if (!str_contains($raw, "\n        \"{$indexedFields[0]}\": ")) {
+            // Compact JSON is read through the normal native decoder below;
+            // the byte-offset indexer is optimized for this storage writer's
+            // pretty-printed records.
+            unset($raw);
+            return null;
+        }
+        $length = strlen($raw);
+        $position = 0;
+        while ($position < $length && ctype_space($raw[$position])) $position++;
+        if (($raw[$position] ?? '') !== '[') return null;
+        $position++;
+        while ($position < $length) {
+            while ($position < $length && (ctype_space($raw[$position]) || $raw[$position] === ',')) $position++;
+            if ($position >= $length || $raw[$position] === ']') break;
+            $start = $position;
+            $depth = 0;
+            $insideString = false;
+            $escaped = false;
+            $end = null;
+            for (; $position < $length; $position++) {
+                $char = $raw[$position];
+                if ($insideString) {
+                    if ($escaped) $escaped = false;
+                    elseif ($char === '\\') $escaped = true;
+                    elseif ($char === '"') $insideString = false;
+                    continue;
+                }
+                if ($char === '"') { $insideString = true; continue; }
+                if ($char === '{' || $char === '[') $depth++;
+                elseif ($char === '}' || $char === ']') $depth--;
+                if ($depth === 0) { $end = $position + 1; $position = $end; break; }
+            }
+            if ($end === null || $end <= $start) break;
+            if ($raw[$start] === '{') {
+                $recordJson = substr($raw, $start, $end - $start);
+                $offset = [$start, $end - $start];
+                foreach ($indexedFields as $indexedField) {
+                    $indexedValue = $this->indexedScalarFromJson($recordJson, $indexedField);
+                    if (is_scalar($indexedValue) && (string) $indexedValue !== '') {
+                        $fields[$indexedField][(string) $indexedValue][] = $offset;
+                    }
+                }
+            }
+        }
+        unset($raw);
+        if ($this->collectionSignature($path) !== $signature) return null;
+        $index = ['signature' => $signature, 'fields' => $fields];
+        $this->collectionIndexCache[$collection] = $index;
+        $encoded = json_encode($index, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $temporary = tempnam($directory, '.json-index-');
+        if ($temporary !== false) {
+            try {
+                if (file_put_contents($temporary, $encoded, LOCK_EX) === strlen($encoded)) {
+                    @chmod($temporary, 0600);
+                    @rename($temporary, $indexPath);
+                    @chmod($indexPath, 0600);
+                }
+            } finally {
+                if (is_file($temporary)) @unlink($temporary);
+            }
+        }
+        return $index;
+    }
+
+    /**
+     * Read an indexed scalar at the record's root level without decoding every
+     * complete finding just to build its derived byte-offset index.
+     */
+    private function indexedScalarFromJson(string $recordJson, string $field): mixed
+    {
+        $prefix = "\n        \"{$field}\": ";
+        $position = strpos($recordJson, $prefix);
+        if ($position === false) return null;
+
+        $valueStart = $position + strlen($prefix);
+        $length = strlen($recordJson);
+        if (($recordJson[$valueStart] ?? '') === '"') {
+            $escaped = false;
+            for ($end = $valueStart + 1; $end < $length; $end++) {
+                $char = $recordJson[$end];
+                if ($escaped) $escaped = false;
+                elseif ($char === '\\') $escaped = true;
+                elseif ($char === '"') {
+                    $token = substr($recordJson, $valueStart, $end - $valueStart + 1);
+                    try {
+                        $value = json_decode($token, true, 512, JSON_THROW_ON_ERROR);
+                        return is_scalar($value) ? $value : null;
+                    } catch (\Throwable) {
+                        return null;
+                    }
+                }
+            }
+            return null;
+        }
+
+        $valueEnd = $valueStart;
+        while ($valueEnd < $length && !in_array($recordJson[$valueEnd], [',', "\n", "\r", '}'], true)) $valueEnd++;
+        $token = trim(substr($recordJson, $valueStart, $valueEnd - $valueStart));
+        try {
+            $value = json_decode($token, true, 512, JSON_THROW_ON_ERROR);
+            return is_scalar($value) ? $value : null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /** @return array<string,mixed>|null */
+    private function readIndexedRecord(string $collection, array $offset): ?array
+    {
+        $path = $this->collectionPath($collection);
+        $index = $this->collectionIndexCache[$collection] ?? null;
+        if (!is_array($index) || ($index['signature'] ?? '') !== $this->collectionSignature($path)) return null;
+        $handle = @fopen($path, 'rb');
+        if (!is_resource($handle)) return null;
+        try {
+            if (fseek($handle, (int) ($offset[0] ?? -1)) !== 0) return null;
+            $json = fread($handle, (int) ($offset[1] ?? 0));
+            if (!is_string($json)) return null;
+            $record = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+            return is_array($record) ? $record : null;
+        } catch (\Throwable) {
+            return null;
+        } finally {
+            fclose($handle);
+        }
+    }
+
+    private function indexDirectory(): ?string
+    {
+        $root = realpath($this->storagePath);
+        $public = realpath(dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'public');
+        if (!is_string($root) || (is_string($public) && ($root === $public || str_starts_with($root, $public . DIRECTORY_SEPARATOR)))) return null;
+        $directory = $root . DIRECTORY_SEPARATOR . '.boardprep-cache';
+        if (!is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) return null;
+        @chmod($directory, 0700);
+        return $directory;
     }
 
     private function writeCollection(string $collection, array $records): void
@@ -95,25 +308,35 @@ class JsonStorage implements StorageInterface
             );
         }
 
+        $handle = null;
         try {
-            $json = json_encode(
-                array_values($records),
-                JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
-            );
-
-            $payload = $json . "\n";
-            $written = $this->writeTemporaryFile($temp, $payload);
-            if ($written !== strlen($payload)) {
-                throw new StorageException(
-                    "Unable to write complete collection: {$collection}"
-                );
+            $handle = fopen($temp, 'wb');
+            if ($handle === false) throw new StorageException("Unable to open temporary collection: {$collection}");
+            $writeChunk = function (string $chunk) use ($handle, $collection): void {
+                $written = $this->writeTemporaryChunk($handle, $chunk);
+                if ($written !== strlen($chunk)) throw new StorageException("Unable to write complete collection: {$collection}");
+            };
+            $writeChunk("[\n");
+            $first = true;
+            foreach ($records as $record) {
+                $json = json_encode($record, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+                $indented = '    ' . str_replace("\n", "\n    ", $json);
+                $writeChunk(($first ? '' : ",\n") . $indented);
+                $first = false;
             }
+            $writeChunk($first ? "]\n" : "\n]\n");
+            if (!fflush($handle)) throw new StorageException("Unable to flush collection: {$collection}");
+            fclose($handle);
+            $handle = null;
 
             if (!$this->replaceCollectionFile($temp, $path)) {
                 throw new StorageException(
                     "Unable to replace collection: {$collection}"
                 );
             }
+            $signature = $this->collectionSignature($path);
+            $cacheRecords = array_is_list($records) ? $records : array_values($records);
+            $this->collectionCache[$collection] = ['signature' => $signature, 'records' => $cacheRecords];
         } catch (JsonException $exception) {
             throw new StorageException(
                 "Unable to encode collection: {$collection}",
@@ -121,6 +344,7 @@ class JsonStorage implements StorageInterface
                 $exception
             );
         } finally {
+            if (is_resource($handle)) fclose($handle);
             if (is_file($temp)) {
                 @unlink($temp);
             }
@@ -131,6 +355,12 @@ class JsonStorage implements StorageInterface
     protected function writeTemporaryFile(string $path, string $contents): int|false
     {
         return file_put_contents($path, $contents, LOCK_EX);
+    }
+
+    /** @internal Protected seam allows tests to inject short stream writes. */
+    protected function writeTemporaryChunk($handle, string $contents): int|false
+    {
+        return fwrite($handle, $contents);
     }
 
     /** @internal */
@@ -209,6 +439,12 @@ class JsonStorage implements StorageInterface
 
     public function find(string $collection, string $id): ?array
     {
+        $indexed = $this->indexedOffsets($collection, $this->primaryKey, $id);
+        if ($indexed === []) return null;
+        if ($indexed !== null) {
+            $record = $this->readIndexedRecord($collection, $indexed[0]);
+            if (is_array($record)) return $record;
+        }
         foreach ($this->readCollection($collection) as $record) {
             if (!is_array($record)) {
                 continue;
@@ -225,6 +461,23 @@ class JsonStorage implements StorageInterface
 
     public function where(string $collection, array $criteria): array
     {
+        if (count($criteria) === 1) {
+            $field = (string) array_key_first($criteria);
+            $expected = $criteria[$field];
+            if (is_scalar($expected)) {
+                $indexed = $this->indexedOffsets($collection, $field, (string) $expected);
+                if ($indexed !== null) {
+                    $records = [];
+                    $indexInvalidated = false;
+                    foreach ($indexed as $offset) {
+                        $record = $this->readIndexedRecord($collection, $offset);
+                        if (is_array($record)) $records[] = $record;
+                        else $indexInvalidated = true;
+                    }
+                    if (!$indexInvalidated) return $records;
+                }
+            }
+        }
         return array_values(array_filter(
             $this->readCollection($collection),
             function (mixed $record) use ($criteria): bool {
@@ -233,7 +486,11 @@ class JsonStorage implements StorageInterface
                 }
 
                 foreach ($criteria as $key => $value) {
-                    if ($this->value($record, (string) $key) !== $value) {
+                    $current = $this->value($record, (string) $key);
+                    $matches = (string) $key === $this->primaryKey && is_scalar($current) && is_scalar($value)
+                        ? (string) $current === (string) $value
+                        : $current === $value;
+                    if (!$matches) {
                         return false;
                     }
                 }

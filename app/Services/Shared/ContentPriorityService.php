@@ -45,6 +45,38 @@ final class ContentPriorityService
 
     private const MAX_RECOMMENDATIONS = 10;
 
+    /** Compact, source-invalidated projection consumed by the dashboard. */
+    public static function dashboardSummary(): array
+    {
+        $sources = RepositorySnapshotCache::sourcePathsForCollections(self::COLLECTIONS);
+        foreach ([
+            __FILE__, __DIR__ . '/ContentIntegrityService.php', __DIR__ . '/ContentQaService.php',
+            dirname(__DIR__) . '/Flashcard/FlashcardDerivationService.php',
+            dirname(__DIR__) . '/Study/StudyResourceReadinessService.php',
+            dirname(__DIR__) . '/Quality/QuestionDistractorAuditService.php',
+        ] as $codePath) $sources[] = $codePath;
+        $version = 'dashboard-content-v1';
+        $cacheable = in_array((string) (App::config('database', [])['driver'] ?? 'json'), ['json', 'sqlite'], true);
+        if ($cacheable) {
+            $cached = RepositorySnapshotCache::load('developer-dashboard-content', $sources, $version);
+            if ($cached !== null) return $cached;
+        }
+
+        $report = self::analyzeRepository();
+        $summary = [
+            'generated_at' => (string) ($report['generated_at'] ?? gmdate(DATE_ATOM)),
+            'portfolio' => (array) ($report['portfolio'] ?? []),
+            'integrity' => (array) ($report['integrity'] ?? []),
+            'priorities' => (array) ($report['priorities'] ?? []),
+            'content_depth' => (array) ($report['content_depth'] ?? []),
+            'weakness' => ['high_confidence_weak_areas' => (array) ($report['weakness']['high_confidence_weak_areas'] ?? [])],
+            'study_depth' => ['warnings' => (array) ($report['study_depth']['warnings'] ?? [])],
+            'exposure' => ['high_exposure' => (array) ($report['exposure']['high_exposure'] ?? [])],
+        ];
+        if ($cacheable) RepositorySnapshotCache::store('developer-dashboard-content', $sources, $version, $summary);
+        return $summary;
+    }
+
     public static function analyzeRepository(array $qaFilters = []): array
     {
         $started = microtime(true);

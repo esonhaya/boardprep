@@ -11,6 +11,10 @@ use PDO;
 
 final class SqliteStorage implements StorageInterface
 {
+    /** @var array<string, array{version:string, records:list<array<string,mixed>>}> */
+    private array $allCache = [];
+    private ?bool $jsonFunctionsAvailable = null;
+
     public function __construct(private PDO $connection, private string $primaryKey = 'id')
     {
     }
@@ -53,11 +57,28 @@ final class SqliteStorage implements StorageInterface
     /** @return list<array<string,mixed>> */
     public function all(string $collection): array
     {
+        $version = $this->dataVersion();
+        if (isset($this->allCache[$collection]) && $this->allCache[$collection]['version'] === $version) {
+            return $this->allCache[$collection]['records'];
+        }
         $statement = $this->connection->prepare(
             'SELECT payload FROM storage_records WHERE collection = ? ORDER BY rowid'
         );
         $statement->execute([$collection]);
-        return array_map(fn (string $payload): array => $this->decode($payload), $statement->fetchAll(PDO::FETCH_COLUMN));
+        $records = array_map(fn (string $payload): array => $this->decode($payload), $statement->fetchAll(PDO::FETCH_COLUMN));
+        $versionAfterRead = $this->dataVersion();
+        if ($versionAfterRead === $version) $this->allCache[$collection] = ['version' => $version, 'records' => $records];
+        return $records;
+    }
+
+    private function dataVersion(): string
+    {
+        return (string) $this->connection->query('PRAGMA data_version')->fetchColumn();
+    }
+
+    private function invalidate(string $collection): void
+    {
+        unset($this->allCache[$collection]);
     }
 
     public function find(string $collection, string $id): ?array
@@ -72,6 +93,26 @@ final class SqliteStorage implements StorageInterface
 
     public function where(string $collection, array $criteria): array
     {
+        if (count($criteria) === 1) {
+            $field = (string) array_key_first($criteria);
+            $expected = $criteria[$field];
+            if (is_scalar($expected)) {
+                if ($field === $this->primaryKey) {
+                    $statement = $this->connection->prepare('SELECT payload FROM storage_records WHERE collection = ? AND record_id = ? ORDER BY rowid');
+                    $statement->execute([$collection, (string) $expected]);
+                    return array_map(fn(string $payload): array => $this->decode($payload), $statement->fetchAll(PDO::FETCH_COLUMN));
+                }
+                if ($collection === 'question-audit-findings' && in_array($field, ['question_key', 'duplicate_group'], true) && $this->hasJsonFunctions()) {
+                    try {
+                        $statement = $this->connection->prepare("SELECT payload FROM storage_records WHERE collection = ? AND json_extract(payload, '$." . $field . "') = ? ORDER BY rowid");
+                        $statement->execute([$collection, (string) $expected]);
+                        return array_map(fn(string $payload): array => $this->decode($payload), $statement->fetchAll(PDO::FETCH_COLUMN));
+                    } catch (\PDOException) {
+                        // Older shared-host SQLite builds may lack JSON functions.
+                    }
+                }
+            }
+        }
         return array_values(array_filter($this->all($collection), static function (array $record) use ($criteria): bool {
             foreach ($criteria as $key => $expected) {
                 if (($record[$key] ?? null) !== $expected) {
@@ -80,6 +121,17 @@ final class SqliteStorage implements StorageInterface
             }
             return true;
         }));
+    }
+
+    private function hasJsonFunctions(): bool
+    {
+        if ($this->jsonFunctionsAvailable !== null) return $this->jsonFunctionsAvailable;
+        try {
+            $this->jsonFunctionsAvailable = (int) $this->connection->query("SELECT json_extract('{\"ok\":1}', '$.ok')")->fetchColumn() === 1;
+        } catch (\Throwable) {
+            $this->jsonFunctionsAvailable = false;
+        }
+        return $this->jsonFunctionsAvailable;
     }
 
     public function create(string $collection, array $data): array
@@ -94,6 +146,7 @@ final class SqliteStorage implements StorageInterface
         } catch (\PDOException $exception) {
             throw new StorageException("Unable to create record '{$id}'.", 0, $exception);
         }
+        $this->invalidate($collection);
         return $data;
     }
 
@@ -111,6 +164,7 @@ final class SqliteStorage implements StorageInterface
             'UPDATE storage_records SET payload = ?, updated_at = ? WHERE collection = ? AND record_id = ?'
         );
         $statement->execute([$this->encode($updated), gmdate('c'), $collection, $id]);
+        $this->invalidate($collection);
         return $updated;
     }
 
@@ -147,6 +201,7 @@ final class SqliteStorage implements StorageInterface
             'DELETE FROM storage_records WHERE collection = ? AND record_id = ?'
         );
         $statement->execute([$collection, $id]);
+        $this->invalidate($collection);
         return $statement->rowCount() > 0;
     }
 
@@ -187,6 +242,7 @@ final class SqliteStorage implements StorageInterface
             if ($started) {
                 $this->connection->commit();
             }
+            $this->invalidate($collection);
         } catch (\Throwable $exception) {
             if ($started && $this->connection->inTransaction()) {
                 $this->connection->rollBack();

@@ -12,15 +12,15 @@ final class FaultInjectingJsonStorage extends JsonStorage
 {
     public string $fault = '';
 
-    protected function writeTemporaryFile(string $path, string $contents): int|false
+    protected function writeTemporaryChunk($handle, string $contents): int|false
     {
         if ($this->fault === 'before_write') {
             return false;
         }
         if ($this->fault === 'short_write') {
-            return parent::writeTemporaryFile($path, substr($contents, 0, max(1, intdiv(strlen($contents), 2))));
+            return parent::writeTemporaryChunk($handle, substr($contents, 0, max(1, intdiv(strlen($contents), 2))));
         }
-        return parent::writeTemporaryFile($path, $contents);
+        return parent::writeTemporaryChunk($handle, $contents);
     }
 
     protected function replaceCollectionFile(string $temporary, string $path): bool
