@@ -18,8 +18,9 @@ $remote = ['REMOTE_ADDR' => '192.0.2.42'];
 
 $page = $http->request('GET', '/question-audit', [], [], $local);
 if ($page['status'] !== 200 || !str_contains($page['output'], 'Question Audit Center')
+    || !str_contains($page['output'], 'Current open: confirmed') || !str_contains($page['output'], 'Stale history:')
     || !str_contains($page['output'], 'data-batch-size="' . \App\Services\Question\QuestionAuditService::BATCH_SIZE . '"')) {
-    throw new RuntimeException('Loopback developer access could not load the Question Audit Center.');
+    throw new RuntimeException('Loopback developer access could not load the Question Audit Center with distinct current and stale finding counts.');
 }
 $questions = json_decode((string) file_get_contents($http->storagePath() . '/questions.json'), true);
 $question = is_array($questions) ? reset($questions) : null;

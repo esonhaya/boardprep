@@ -168,6 +168,25 @@ $assert($questionList['total'] > 0 && count($questionList['items']) <= 10
     'Question-level verification status did not provide an actionable, paginated inventory list.');
 $assert($summary['pending_academic_proposals'] === 276 && $summary['pending_correction_proposals'] === 0, 'Historical academic proposals were conflated with correction proposals.');
 $assert($summary['boards'][0]['label'] !== '' && count($summary['boards']) === 10, 'The dashboard summary omitted one or more of the ten boards.');
+$summaryRecords = array_column($json->all('question-audit-records'), null, 'id');
+$summaryFindings = $json->all('question-audit-findings');
+$expectedCurrentOpenClassifications = 0;
+$expectedStaleClassifications = 0;
+foreach ($summaryFindings as $finding) {
+    $status = (string) ($finding['status'] ?? '');
+    if ($status === 'STALE') $expectedStaleClassifications++;
+    $linked = $summaryRecords[(string) ($finding['audit_record_id'] ?? '')] ?? null;
+    if (in_array($status, ['OPEN', 'REOPENED'], true)
+        && ($finding['audit_version'] ?? '') === \App\Services\Question\QuestionAuditService::RULE_VERSION
+        && is_array($linked) && ($linked['audit_status'] ?? '') !== 'STALE'
+        && ($linked['audit_version'] ?? '') === \App\Services\Question\QuestionAuditService::RULE_VERSION
+        && ($linked['content_fingerprint'] ?? '') === ($finding['content_fingerprint'] ?? '')) $expectedCurrentOpenClassifications++;
+}
+$actualCurrentOpenClassifications = array_sum(array_map(static fn(array $board): int => array_sum((array) ($board['active_classifications'] ?? [])), $summary['boards']));
+$actualStaleClassifications = array_sum(array_map(static fn(array $board): int => array_sum((array) ($board['stale_classifications'] ?? [])), $summary['boards']));
+$assert($actualCurrentOpenClassifications === $expectedCurrentOpenClassifications
+    && $actualStaleClassifications === $expectedStaleClassifications,
+    'Board-level current-open and stale-history class counts do not reconcile to their underlying findings.');
 $assert(hash_equals($canonicalHash, hash('sha256', json_encode($json->all('questions'), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR))), 'An audit run changed canonical question content.');
 $records = $json->all('question-audit-records');
 $findings = $json->all('question-audit-findings');

@@ -133,7 +133,7 @@ final class QuestionAuditService
         $cacheSources[] = __FILE__;
         $cacheable = in_array((string) (App::config('database', [])['driver'] ?? 'json'), ['json', 'sqlite'], true);
         if ($cacheable) {
-            $cached = RepositorySnapshotCache::load('question-audit-summary', $cacheSources, self::RULE_VERSION . '-summary-v2');
+            $cached = RepositorySnapshotCache::load('question-audit-summary', $cacheSources, self::RULE_VERSION . '-summary-v3');
             if ($cached !== null) return $cached;
         }
         $inventory = $this->inventory();
@@ -143,7 +143,7 @@ final class QuestionAuditService
         $states = ['APPROVED' => 0, 'ACTIVE' => 0, 'DRAFT' => 0, 'PENDING_PROPOSAL' => 0, 'QUARANTINED' => 0, 'DISABLED' => 0, 'OTHER' => 0];
         $boards = [];
         foreach (self::BOARD_LABELS as $id => $label) {
-            $boards[$id] = ['id' => $id, 'label' => $label, 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => [], 'classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
+            $boards[$id] = ['id' => $id, 'label' => $label, 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => [], 'classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
         }
         $subjects = [];
         $audited = $confirmedQuestions = $humanReview = $sourceReview = $sourceVerified = $noAutomated = $stale = $humanVerified = $heuristicQuestions = 0;
@@ -152,12 +152,12 @@ final class QuestionAuditService
             $state = (string) $item['approval_state'];
             $states[$state] = ($states[$state] ?? 0) + 1;
             $board = (string) $item['board_id'];
-            if (!isset($boards[$board])) $boards[$board] = ['id' => $board, 'label' => strtoupper($board ?: 'UNKNOWN'), 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => [], 'classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
+            if (!isset($boards[$board])) $boards[$board] = ['id' => $board, 'label' => strtoupper($board ?: 'UNKNOWN'), 'total' => 0, 'audited' => 0, 'findings' => 0, 'total_findings' => 0, 'human_review' => 0, 'source_review' => 0, 'states' => [], 'classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => [], 'affected_keys' => []];
             $boards[$board]['total']++;
             $boards[$board]['states'][$state] = ($boards[$board]['states'][$state] ?? 0) + 1;
             $subject = (string) ($item['subject_id'] ?: 'UNKNOWN');
             $subjectKey = $board . "\0" . $subject;
-            $subjects[$subjectKey] ??= ['board_id' => $board, 'subject_id' => $subject, 'total' => 0, 'audited' => 0, 'open_findings' => 0, 'unique_affected' => 0, 'questions_confirmed_defect' => 0, 'questions_heuristic_cue' => 0, 'questions_source_verification' => 0, 'questions_qualified_review' => 0, 'questions_human_verified' => 0, 'questions_no_automated_finding' => 0, 'finding_classifications' => [], 'severity_counts' => [], 'category_counts' => []];
+            $subjects[$subjectKey] ??= ['board_id' => $board, 'subject_id' => $subject, 'total' => 0, 'audited' => 0, 'open_findings' => 0, 'unique_affected' => 0, 'questions_confirmed_defect' => 0, 'questions_heuristic_cue' => 0, 'questions_source_verification' => 0, 'questions_qualified_review' => 0, 'questions_human_verified' => 0, 'questions_no_automated_finding' => 0, 'finding_classifications' => [], 'active_classifications' => [], 'stale_classifications' => [], 'severity_counts' => [], 'category_counts' => []];
             $subjects[$subjectKey]['total']++;
             $recordId = (string) $item['audit_record_id'];
             $record = $records[$recordId] ?? null;
@@ -211,6 +211,13 @@ final class QuestionAuditService
             $board = (string) ($finding['board_id'] ?? '');
             $subject = (string) (($finding['subject_id'] ?? '') ?: 'UNKNOWN');
             $questionKey = (string) ($finding['question_key'] ?? '');
+            $linkedRecord = $records[(string) ($finding['audit_record_id'] ?? '')] ?? null;
+            $currentOpen = in_array($status, ['OPEN', 'REOPENED'], true)
+                && ($finding['audit_version'] ?? '') === self::RULE_VERSION
+                && is_array($linkedRecord)
+                && ($linkedRecord['audit_status'] ?? '') !== 'STALE'
+                && ($linkedRecord['audit_version'] ?? '') === self::RULE_VERSION
+                && ($linkedRecord['content_fingerprint'] ?? '') === ($finding['content_fingerprint'] ?? '');
             if ($questionKey !== '') {
                 $affectedQuestions[$questionKey] = true;
                 if (isset($boards[$board])) $boards[$board]['affected_keys'][$questionKey] = true;
@@ -222,12 +229,16 @@ final class QuestionAuditService
             }
             $boards[$board]['total_findings'] = ($boards[$board]['total_findings'] ?? 0) + 1;
             $boards[$board]['classifications'][$classification] = ($boards[$board]['classifications'][$classification] ?? 0) + 1;
+            if ($currentOpen) $boards[$board]['active_classifications'][$classification] = ($boards[$board]['active_classifications'][$classification] ?? 0) + 1;
+            if ($status === 'STALE') $boards[$board]['stale_classifications'][$classification] = ($boards[$board]['stale_classifications'][$classification] ?? 0) + 1;
             $boards[$board]['severity_counts'][$severity] = ($boards[$board]['severity_counts'][$severity] ?? 0) + 1;
             $boards[$board]['category_counts'][$category] = ($boards[$board]['category_counts'][$category] ?? 0) + 1;
             $subjectKey = $board . "\0" . $subject;
             if (isset($subjects[$subjectKey])) {
                 $subjects[$subjectKey]['severity_counts'][$severity] = ($subjects[$subjectKey]['severity_counts'][$severity] ?? 0) + 1;
                 $subjects[$subjectKey]['category_counts'][$category] = ($subjects[$subjectKey]['category_counts'][$category] ?? 0) + 1;
+                if ($currentOpen) $subjects[$subjectKey]['active_classifications'][$classification] = ($subjects[$subjectKey]['active_classifications'][$classification] ?? 0) + 1;
+                if ($status === 'STALE') $subjects[$subjectKey]['stale_classifications'][$classification] = ($subjects[$subjectKey]['stale_classifications'][$classification] ?? 0) + 1;
             }
             if ($status === 'OPEN' || $status === 'REOPENED') {
                 if (isset($boards[$board])) $boards[$board]['findings']++;
@@ -290,7 +301,7 @@ final class QuestionAuditService
             'inventory_error' => $inventory['error'],
         ];
         $summary['catalog'] = $this->catalogFromItems($inventory['items']);
-        if ($cacheable) RepositorySnapshotCache::store('question-audit-summary', $cacheSources, self::RULE_VERSION . '-summary-v2', $summary);
+        if ($cacheable) RepositorySnapshotCache::store('question-audit-summary', $cacheSources, self::RULE_VERSION . '-summary-v3', $summary);
         return $summary;
     }
 
