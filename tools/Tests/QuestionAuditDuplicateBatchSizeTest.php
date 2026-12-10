@@ -44,7 +44,7 @@ $assert = static function (bool $condition, string $message): void {
 
 $questions = [];
 $selectedIds = [];
-for ($index = 0; $index < 751; $index++) {
+for ($index = 0; $index < 501; $index++) {
     $id = 981000 + $index;
     $token = bin2hex(random_bytes(12));
     $answer = 'answer-' . $token;
@@ -67,29 +67,29 @@ $storage->replace('questions', $questions);
 
 $audit = new \App\Services\Question\QuestionAuditService($storage, $fixture);
 $run = $audit->startRun(['source' => 'CANONICAL'], 'question', $selectedIds);
-$assert(($run['total'] ?? 0) === 751, 'the selected synthetic scope did not contain 751 canonical records');
+$assert(($run['total'] ?? 0) === 501, 'the selected synthetic scope did not contain 501 canonical records');
 $run = $audit->processBatch(1000);
 $assert(($run['status'] ?? '') === 'RUNNING'
-    && ($run['processed'] ?? 0) === 751
+    && ($run['processed'] ?? 0) === 501
     && ($run['duplicate_processed'] ?? 0) === 0,
-    'the structural pass did not checkpoint all 751 selected records before duplicate processing');
+    'the structural pass did not checkpoint all 501 selected records before duplicate processing');
 
 $run = $audit->processBatch(1000);
 $assert(($run['status'] ?? '') === 'RUNNING'
     && ($run['duplicate_processed'] ?? 0) === \App\Services\Question\QuestionAuditService::DUPLICATE_BATCH_SIZE,
-    'the first duplicate checkpoint did not process exactly the configured 750-row bound');
+    'the first duplicate checkpoint did not process exactly the configured 500-row bound');
 $run = $audit->processBatch(1000);
-$assert(($run['status'] ?? '') === 'RUNNING' && ($run['duplicate_processed'] ?? 0) === 751,
+$assert(($run['status'] ?? '') === 'RUNNING' && ($run['duplicate_processed'] ?? 0) === 501,
     'the final duplicate checkpoint did not process the remaining row');
 $run = $audit->processBatch(1000);
 $assert(($run['status'] ?? '') === 'COMPLETED'
-    && ($run['processed'] ?? 0) === 751
-    && ($run['duplicate_processed'] ?? 0) === 751
+    && ($run['processed'] ?? 0) === 501
+    && ($run['duplicate_processed'] ?? 0) === 501
     && ($run['failed'] ?? 0) === 0,
-    'the 751-row run did not reconcile after two bounded duplicate checkpoints');
+    'the 501-row run did not reconcile after two bounded duplicate checkpoints');
 
 $items = $storage->all('question-audit-run-items');
 $pendingDuplicateItems = array_filter($items, static fn(array $item): bool => ($item['run_id'] ?? '') === ($run['run_id'] ?? '') && ($item['duplicate_status'] ?? '') !== 'DONE');
 $assert($pendingDuplicateItems === [], 'the completed run left duplicate checks unprocessed');
 
-echo "[PASS] A 751-record audit uses a bounded 750-row duplicate checkpoint, resumes for the remaining row, and reconciles with no omissions.\n";
+echo "[PASS] A 501-record audit uses a bounded 500-row duplicate checkpoint, resumes for the remaining row, and reconciles with no omissions.\n";

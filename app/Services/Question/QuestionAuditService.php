@@ -21,10 +21,9 @@ final class QuestionAuditService
     public const PAGE_SIZE = 25;
     public const MAX_PAGE_SIZE = 100;
     public const BATCH_SIZE = 1000;
-    // Batch 781 measured 178,262,016 bytes for the 500-row duplicate pass.
-    // A 750-row cap is a conservative increase to reduce repeated full-
-    // collection JSON rewrites; the final full run verifies its memory use.
-    public const DUPLICATE_BATCH_SIZE = 750;
+    // A 750-row checkpoint returned HTTP 500 on the production-sized bank;
+    // keep duplicate processing at the previously verified 500-row bound.
+    public const DUPLICATE_BATCH_SIZE = 500;
     private const RUNS = 'question-audit-runs';
     private const ITEMS = 'question-audit-run-items';
     private const RECORDS = 'question-audit-records';
