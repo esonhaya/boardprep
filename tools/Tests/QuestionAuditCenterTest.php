@@ -269,6 +269,8 @@ $sourceTasks = $audit->findingsPage(['queue' => 'SOURCE_TASKS', 'status' => 'OPE
 $assert($sourceTasks['total'] > 0 && count(array_filter($sourceTasks['items'], static fn(array $row): bool => ($row['category'] ?? '') !== 'SOURCE_EVIDENCE' || ($row['code'] ?? '') === 'SOURCE_CLAIM_REVIEW_REQUIRED')) === 0, 'The specific source-task queue included generic unverified-status cues or non-source findings.');
 $export = $audit->findingsForExport([], ['CANONICAL:999001']);
 $assert($export !== [] && count(array_filter($export, static fn(array $row): bool => ($row['question_id'] ?? '') === '999001')) > 0, 'Selected question export did not resolve by question and source ID.');
+$streamedExport = iterator_to_array($audit->iterateFindingsForExport([], ['CANONICAL:999001']), false);
+$assert($streamedExport === $export, 'Streaming finding export changed selected export rows or ordering.');
 $detail = $audit->questionDetail('999001', 'CANONICAL');
 $assert(is_array($detail) && count($detail['related_questions']) > 0, 'Question inspection did not show related duplicate candidates.');
 

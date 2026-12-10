@@ -780,13 +780,18 @@ final class QuestionAuditService
     /** @return list<array<string,mixed>> */
     public function findingsForExport(array $input, array $ids = []): array
     {
+        return iterator_to_array($this->iterateFindingsForExport($input, $ids), false);
+    }
+
+    /** @return \Generator<int,array<string,mixed>> */
+    public function iterateFindingsForExport(array $input, array $ids = []): \Generator
+    {
         $wanted = array_fill_keys(array_slice(array_values(array_unique(array_map('strval', $ids))), 0, 500), true);
         $filters = [];
         foreach (['board', 'subject', 'topic', 'question_id', 'severity', 'category', 'status', 'queue', 'review_status', 'review_category', 'source_status', 'classification', 'approval_state', 'duplicate_group', 'assigned_reviewer', 'date_from', 'date_to', 'search'] as $key) $filters[$key] = $this->text($input[$key] ?? '', $key === 'search' ? 140 : 120);
         $filters['queue'] = $filters['queue'] === '' ? 'ALL' : strtoupper($filters['queue']);
         $reviews = $this->indexById($this->storage->all(self::REVIEWS));
         $proposalStatus = $this->proposalStatusesByQuestion();
-        $rows = [];
         foreach ($this->allFindings() as $finding) {
             if (!is_array($finding) || ($wanted !== []
                 && !isset($wanted[(string) ($finding['id'] ?? '')])
@@ -799,9 +804,8 @@ final class QuestionAuditService
             $finding['assigned_reviewer'] = (string) ($review['assigned_reviewer'] ?? '');
             $finding['source_status'] = (string) ($review['source_status'] ?? '');
             $finding['proposal_status'] = $proposalStatus[(string) ($finding['question_id'] ?? '')] ?? 'NONE';
-            if ($this->matchesFinding($finding, $filters)) $rows[] = $finding;
+            if ($this->matchesFinding($finding, $filters)) yield $finding;
         }
-        return $rows;
     }
 
     /** @return array<string,mixed>|null */

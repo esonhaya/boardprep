@@ -190,12 +190,20 @@ final class QuestionAuditController extends BaseDeveloperController
         self::requireLocalDeveloper();
         $service = new QuestionAuditService();
         $ids = array_filter(explode(',', Request::queryString('ids')));
-        $rows = $service->findingsForExport(Request::query(), $ids);
+        $rows = $service->iterateFindingsForExport(Request::query(), $ids);
         $format = strtolower(Request::queryString('format', 'csv'));
         if ($format === 'json') {
             header('Content-Type: application/json; charset=utf-8');
             header('Content-Disposition: attachment; filename="boardprep-question-audit.json"');
-            echo json_encode(['audit_version' => QuestionAuditService::RULE_VERSION, 'generated_at' => gmdate(DATE_ATOM), 'findings' => $rows], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            echo '{"audit_version":' . json_encode(QuestionAuditService::RULE_VERSION)
+                . ',"generated_at":' . json_encode(gmdate(DATE_ATOM)) . ',"findings":[';
+            $first = true;
+            foreach ($rows as $row) {
+                if (!$first) echo ',';
+                echo json_encode($row, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                $first = false;
+            }
+            echo ']}';
             exit;
         }
         header('Content-Type: text/csv; charset=utf-8');

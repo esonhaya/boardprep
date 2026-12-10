@@ -89,6 +89,12 @@ if (($csvFinding[$csvIndexes['finding_id']] ?? '') !== 'finding-export-fixture'
     || ($csvFinding[$csvIndexes['source_status']] ?? '') !== 'SOURCE_VERIFICATION_REQUIRED') {
     throw new RuntimeException('The CSV export confused finding state with reviewer or source-review state.');
 }
+$jsonExport = $http->request('GET', '/question-audit/export', ['format' => 'json'], [], $local);
+$jsonRows = json_decode((string) $jsonExport['output'], true);
+if ($jsonExport['status'] !== 200 || !is_array($jsonRows) || !is_array($jsonRows['findings'] ?? null)
+    || count($jsonRows['findings']) !== 1 || ($jsonRows['findings'][0]['id'] ?? '') !== 'finding-export-fixture') {
+    throw new RuntimeException('The streamed JSON export was invalid or omitted the authorized finding.');
+}
 $syntheticId = (string) $question['id'];
 $syntheticQuestion = $question;
 $originalSyntheticHash = hash('sha256', json_encode($syntheticQuestion, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
