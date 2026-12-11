@@ -1,0 +1,34 @@
+Batch 783 resumed from Batch 782 verified candidate.
+
+Start UTC: 2026-12-11T17:12:20Z
+Recovered checkpoint: none; no Batch 783 files existed.
+Start SHA: 4e3022aa7e778f514c36fc05236c830af8aa9221.
+Remote branch SHA initially matches local.
+Preserved pre-existing local changes in browser evidence registration and Batch 781 reports/evidence.
+
+
+2026-12-11T17:16:01Z — Recovery inventory complete.
+- Local and remote starting SHA: 4e3022aa7e778f514c36fc05236c830af8aa9221.
+- No prior Batch 783 progress, checkpoints, final report, or evidence directory existed; initialized them.
+- Permanent installation symlink points at Batch 782 release; boardprep status reported STOPPED.
+- Preserved all pre-existing working-tree changes. Browser registry has one verified record for GitHub run 48818271127, attempt 1, exact SHA 4e3022aa7e778f514c36fc05236c830af8aa9221, successful workflow and job; exact API response attestation SHA256 7d53e482642fe279f89c70596596b519e7a5d59d7965ff7e2feb233299dea007.
+- `tools/product-readiness.php --json` on this workspace reports browser evidence unverified because numerous local untracked Batch 779 artifacts under literal `$HOME/...` paths and isolated storage files are present; no deletions or cleanup performed. The registered run itself validates PASS/EXACT in the report, and existing service allows docs-only descendants. Remote clean CI is the authoritative reevaluation environment.
+- Readiness inventory contains five mandatory evidence rows: ten-board journey PASS; four external rows remain (human MVP-01..12, real device/AT, deployment-specific privacy/retention, live HTTPS host). Product readiness additionally has owner privacy configuration missing. No criteria will be relaxed.
+- Browser run completion (15:59:22Z) preceded Batch 782 Release Gates readiness execution; Batch 782 report confirms the race. Sequence correction: commit verified browser attestation as docs-only evidence and let its push trigger a fresh Release Gates run; service explicitly preserves evidence across docs-only descendants.
+- Local Node/Playwright cannot execute in this Termux environment: Node loader fails to link `_ZNSt6__ndk113__hash_memoryEPKvm`; remote Browser Acceptance is available. No local Full Doctor will be run.
+
+2026-12-11T17:42:15Z — Durable browser evidence and first formal readiness reevaluation.
+- Commit 4a00470db09b6c2c9742ec3fabe3bbbb247bb18b pushed non-force; only `docs/release-evidence/browser-workflows.json` was included. Existing unrelated Batch 781 local changes were preserved.
+- Release Gates run 48834381114 completed. Full Doctor, Corrective Doctor/exact-SHA package, production preflight/smoke, ten-board journey, and all 17 security/privacy jobs passed. The sole failing job was Formal Product Readiness, which correctly remained blocked by external evidence.
+- Retrieved and retained the actual readiness artifact at `docs/reports/batch-783-evidence/remote-readiness/product-readiness.json`. It evaluates Browser Acceptance run 48818271127 on 4e3022aa7e778f514c36fc05236c830af8aa9221 as BROWSER_EXECUTED_PASS / DOCUMENTATION_ONLY_DESCENDANT for 4a00470db09b6c2c9742ec3fabe3bbbb247bb18b. This proves the evidence registration is durable and is consumed without manual rerun. The readiness timing race is resolved for this candidate by registering completed evidence first and triggering Release Gates with the docs-only evidence commit.
+- Mandatory readiness rows: 2/5 PASS (Browser and ten-board), 3/5 NOT_VERIFIED (human MVP-01..12, site-specific privacy/retention, live HTTPS host). `privacy_owner_terms_configured=false`; one in-scope feature remains incomplete: Data transparency and deployment-specific privacy terms. No readiness criterion changed.
+- Inspected application privacy behavior and official NPC sources. Created a deployment-draft notice/terms/retention/data-rights/backup/incident response file with explicit placeholders and an owner worksheet; no owner value or legal approval was invented.
+- Created a 341-ID deduplicated queue from the existing Batch 781 evidence dataset. Added item-level Q89/Q1265 source rechecks using the original exact items and official/appropriate sources; both proposals remain pending, no canonical text was changed, and no human-review status was recorded. See the new academic evidence JSON and queue summary.
+- Focused isolated PHP tests: account lifecycle JSON and SQLite, account HTTP/security/deletion/backup, guest privacy, social auth HTTP/integration, route environment, sessions, deployment preflight, trust boundaries, backup path safety, browser evidence ancestry, and lifecycle concurrency all passed. Local shared-hosting ZIP simulation did not execute because this PHP runtime lacks the Zip extension; the same package shared-hosting layout step passed in Release Gates run 48834381114.
+- Node/Playwright remains unavailable locally due the Termux native linker error. Added pinned axe-core 4.10.3 and a dedicated remote Chromium project covering 18 learner/reviewer route states at all seven requested viewports, plus text scaling, reduced motion, keyboard focus, contrast, clipping, and target checks. Remote execution is pending; no results are claimed yet.
+
+2026-12-11T17:48:00Z — Expanded acceptance test quality before remote execution.
+- Added axe-core checks and reviewer/learner routes at seven target viewports; corrected touch-target evaluation to honor the 24px spacing exception and labeled input hit area, and ignored 0.01ms reduced-motion transitions.
+- Added a safe QAC empty-selection native alert check; it performs no review action and verifies dialog type/message/dismissal.
+- Kept all existing assertion thresholds; no source interface or academic content changed.
+- Next: push the focused browser test candidate and inspect exact-SHA Browser Acceptance and Release Gates results.

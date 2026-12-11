@@ -1,0 +1,17 @@
+AnonymousLearnerPrivacyHttpTest.php	0
+AccountLifecycleJsonTest.php	0
+AccountLifecycleSqliteTest.php	0
+AccountHttpTest.php	0
+AccountSecurityTest.php	0
+AccountDeletionCliTest.php	0
+AccountBackupTest.php	0
+SocialAuthenticationHttpTest.php	0
+SocialAuthenticationIntegrationTest.php	0
+AccountRouteEnvironmentMatrixTest.php	0
+SessionConfigurationTest.php	0
+DeploymentPreflightIsolationTest.php	0
+SharedHostingPublicHtmlSimulationTest.php	2
+SecurityTrustBoundaryTest.php	0
+BackupManifestPathSafetyTest.php	0
+BrowserWorkflowEvidenceTest.php	0
+AccountLifecycleTest.php	0

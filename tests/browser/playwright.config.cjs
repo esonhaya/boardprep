@@ -67,6 +67,7 @@ module.exports = defineConfig({
   projects: [
     {
       name: 'mobile',
+      testIgnore: ['**/accessibility-quality.spec.cjs'],
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 390, height: 844 },
@@ -76,6 +77,15 @@ module.exports = defineConfig({
     },
     {
       name: 'desktop',
+      testIgnore: ['**/accessibility-quality.spec.cjs'],
+      use: {
+        ...devices['Desktop Chrome'],
+        viewport: { width: 1366, height: 768 },
+      },
+    },
+    {
+      name: 'accessibility',
+      testMatch: /accessibility-quality\.spec\.cjs$/,
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 1366, height: 768 },

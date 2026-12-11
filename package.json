@@ -36,6 +36,7 @@
   },
   "homepage": "https://github.com/esonhaya/boardprep#readme",
   "devDependencies": {
-    "@playwright/test": "1.63.0"
+    "@playwright/test": "1.63.0",
+    "axe-core": "4.10.3"
   }
 }

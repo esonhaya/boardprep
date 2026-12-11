@@ -1,0 +1,1 @@
+"SharedHostingPublicHtmlSimulationTest.php" exits 2 locally because PHP Zip extension is absent: "A readable package and PHP Zip extension are required." Remote exact-SHA Release Gates run 48834381114 passed step "Simulate the packaged shared-hosting layouts".
