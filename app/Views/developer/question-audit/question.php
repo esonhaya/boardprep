@@ -86,7 +86,7 @@ $form = static function (string $action, string $questionId, string $source, str
         </section>
     </div>
 
-    <aside class="audit-question-side">
+    <aside class="audit-question-side" aria-label="Question review actions">
         <section class="card"><h2>Reviewer actions</h2>
             <?php $form('/question-audit/review', (string) ($q['question_id'] ?? ''), $source, $returnUrl); ?><h3>Record an investigation finding</h3><p>This stores question-specific working evidence only. It does not mark a human verification, resolve an audit finding, or approve a correction.</p>
             <label>Investigation outcome<select name="classification" required><?php foreach (['SUPPORTED_BY_REPRODUCIBLE_CALCULATION','SUPPORTED_BY_ACCESSED_SOURCE','CONFIRMED_INTERNAL_INCONSISTENCY','POTENTIAL_ACADEMIC_ERROR','AMBIGUOUS_OR_INCOMPLETE_QUESTION','OUTDATED_INFORMATION_SUSPECTED','DUPLICATE_OR_REDUNDANT','FALSE_POSITIVE_AUDIT_FINDING','SOURCE_VERIFICATION_INCOMPLETE','QUALIFIED_REVIEW_REQUIRED'] as $classification): ?><option value="<?= $escape($classification) ?>"><?= $escape(str_replace('_', ' ', $classification)) ?></option><?php endforeach; ?></select></label>

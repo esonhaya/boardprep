@@ -159,7 +159,7 @@ $escape = static fn(mixed $value): string => htmlspecialchars(is_scalar($value) 
                         </section>
                     <?php endif; ?>
                     <?php if (!empty($material['sources']) && $lesson === null): ?>
-                        <section class="study-material-sources" aria-label="Sources"><h3>Sources</h3><ul><?php foreach ($material['sources'] as $source): ?><li><a href="<?= $escape($source['url'] ?? '#') ?>" target="_blank" rel="noopener"><?= $escape($source['title'] ?? 'Registered reference') ?></a><?php if (!empty($source['authority'])): ?> · <?= $escape($source['authority']) ?><?php endif; ?></li><?php endforeach; ?></ul></section>
+                        <section class="study-material-sources" aria-label="Sources for <?= $escape($material['title'] ?? 'study material') ?>"><h3>Sources</h3><ul><?php foreach ($material['sources'] as $source): ?><li><a href="<?= $escape($source['url'] ?? '#') ?>" target="_blank" rel="noopener"><?= $escape($source['title'] ?? 'Registered reference') ?></a><?php if (!empty($source['authority'])): ?> · <?= $escape($source['authority']) ?><?php endif; ?></li><?php endforeach; ?></ul></section>
                     <?php endif; ?>
                 </article>
             <?php endforeach; ?>

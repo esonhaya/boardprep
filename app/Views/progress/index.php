@@ -11,6 +11,10 @@ $recommendations = $recommendations ?? [];
 $trend = $summary['trend']['direction'] ?? 'insufficient_history';
 $weaknesses = is_array($weaknesses ?? null) ? $weaknesses : [];
 $readiness = is_array(($dashboard ?? [])['readiness'] ?? null) ? $dashboard['readiness'] : [];
+$readinessBoardLabel = trim((string) ($readiness['board_label'] ?? ''));
+$readinessBoardLabel = $readinessBoardLabel === '' ? 'Board-specific' : $readinessBoardLabel;
+$readinessVariantLabel = trim((string) ($readiness['variant_label'] ?? ''));
+$readinessHeading = $readinessBoardLabel . ($readinessVariantLabel !== '' ? ' · ' . $readinessVariantLabel : '');
 $readinessSubjects = is_array($readiness['subjects'] ?? null) ? $readiness['subjects'] : [];
 $readinessActions = [];
 foreach ((array) ($readiness['recommendations'] ?? []) as $readinessRecommendation) {
@@ -74,7 +78,7 @@ $learningContextLabel = static function (array $row) use ($taxonomyLabel): strin
         <div class="section-heading">
             <div>
                 <p class="eyebrow">Preparation snapshot</p>
-                <h2 id="readiness-overview-heading"><?= htmlspecialchars((string) ($readiness['board_label'] ?? 'Board-specific'), ENT_QUOTES, 'UTF-8') ?><?= !empty($readiness['variant_label']) ? ' · ' . htmlspecialchars((string) $readiness['variant_label'], ENT_QUOTES, 'UTF-8') : '' ?></h2>
+                <h2 id="readiness-overview-heading"><?= htmlspecialchars($readinessHeading, ENT_QUOTES, 'UTF-8') ?></h2>
             </div>
             <span class="badge <?= ($readiness['status'] ?? '') === 'PRACTICE_DATA_AVAILABLE' ? 'badge-success' : 'badge-warning' ?>"><?= htmlspecialchars(ucwords(strtolower(str_replace('_', ' ', (string) ($readiness['status'] ?? 'INSUFFICIENT_PRACTICE_DATA')))), ENT_QUOTES, 'UTF-8') ?></span>
         </div>

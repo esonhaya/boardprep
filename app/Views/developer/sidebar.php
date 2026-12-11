@@ -1,5 +1,5 @@
 <?php $developerPath = parse_url($_SERVER['REQUEST_URI'] ?? '/developer', PHP_URL_PATH) ?: '/developer'; ?>
-<aside class="developer-sidebar">
+<aside class="developer-sidebar" aria-label="Developer navigation">
 <div class="developer-brand"><?php $brandClass = 'brand developer-brand-link'; $brandHref = '/developer'; require __DIR__ . '/../components/brand.php'; ?><small>Content Studio</small></div>
 <button class="mobile-menu-button developer-menu-button" type="button" aria-expanded="false" aria-controls="developer-nav"><span class="sr-only">Toggle developer navigation</span><?php $icon = 'menu'; require __DIR__ . '/../components/icon.php'; ?></button>
 <nav id="developer-nav" aria-label="Developer navigation">

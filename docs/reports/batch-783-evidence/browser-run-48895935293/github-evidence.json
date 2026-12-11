@@ -1,0 +1,39 @@
+{
+  "workflow": "Browser acceptance",
+  "workflow_run_id": 48895935293,
+  "job_id": 150374323253,
+  "url": "https://github.com/esonhaya/boardprep/actions/runs/48895935293",
+  "candidate_sha": "b5712d6964dd49750ce18d9bdf9d82876302d74d",
+  "remote_ref_sha": "b5712d6964dd49750ce18d9bdf9d82876302d74d",
+  "status": "FAIL",
+  "result": {
+    "passed": 133,
+    "failed": 1,
+    "expected_skips": 9,
+    "unexpected_skips": 0,
+    "flaky": 0,
+    "axe_core": "4.10.3",
+    "route_states": 18,
+    "viewports": ["320x568", "360x800", "390x844", "412x915", "768x1024", "1366x768", "1920x1080"],
+    "audited_route_viewport_pairs": 126,
+    "responsive_observations_including_text_scale": 127,
+    "axe_violation_records": 84,
+    "axe_manual_incomplete_items": 130,
+    "human_acceptance": "NOT_PERFORMED"
+  },
+  "classification": "APPLICATION_DEFECTS",
+  "job_log": {
+    "path": "workflow-job.log",
+    "bytes": 2190058,
+    "sha256": "480b7a62fd9162c6d0db9a7f6d707426d6eb0dd4d5d678c1cb890b9c258bc6aa"
+  },
+  "artifact": {
+    "path": "artifact.zip",
+    "sha256": "83389ff5483a3ef604b362f8230fe53b35f4d8e672c05aee0d4fea62a20b475f",
+    "github_digest_verified": true,
+    "full_accessibility_attachment": "artifact-extracted/accessibility-responsive-sweep-full.json",
+    "playwright_failure_report": "artifact-extracted/playwright-report/data/7841607d55697fa561cb15d1e92f275cbd8a29a1.md",
+    "screenshots_present": false,
+    "traces_present": false
+  }
+}

@@ -25,7 +25,7 @@ $resultUrl = $resultLinkParameters !== []
     : '';
 ?>
 <article class="quiz-history-item">
-    <h3><?= htmlspecialchars($topic) ?></h3>
+    <h2><?= htmlspecialchars($topic) ?></h2>
     <?php if ($board !== '' || $subject !== ''): ?><p class="muted-note"><?= htmlspecialchars(implode(' · ', array_filter([$board, $subject]))) ?></p><?php endif; ?>
     <p>
         <span class="badge badge-info"><?= htmlspecialchars($modeLabel, ENT_QUOTES, 'UTF-8') ?></span>
