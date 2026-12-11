@@ -710,6 +710,7 @@ test.describe('BoardPrep learner browser acceptance', () => {
     await expect(page.getByRole('button', { name: 'Export My Feedback' })).toBeVisible();
     await page.getByRole('button', { name: 'Export My Feedback' }).click();
     await expect(page.locator('#exportTitle')).toBeVisible();
+    await page.getByRole('button', { name: 'Refresh report preview' }).click();
     await expect(page.locator('#reportPreview')).toContainText('HUMAN_ACCEPTANCE_FEEDBACK');
     await expect(page.locator('#reportPreview')).toContainText('NOT_RUN');
     await page.locator('.ac-tabs').getByRole('button', { name: 'Home' }).click();

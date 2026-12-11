@@ -79,7 +79,8 @@ $externalFile = tempnam(sys_get_temp_dir(), 'b675-external-');
 $missingExternalFile = tempnam(sys_get_temp_dir(), 'b675-missing-external-');
 $falseMatchFile = tempnam(sys_get_temp_dir(), 'b675-near-');
 $unknownFile = tempnam(sys_get_temp_dir(), 'b675-unknown-');
-if ($aliasFile === false || $globalFile === false || $externalFile === false || $missingExternalFile === false || $falseMatchFile === false || $unknownFile === false) {
+$interpolatedClosureFile = tempnam(sys_get_temp_dir(), 'b675-interpolated-closure-');
+if ($aliasFile === false || $globalFile === false || $externalFile === false || $missingExternalFile === false || $falseMatchFile === false || $unknownFile === false || $interpolatedClosureFile === false) {
     throw new RuntimeException('Unable to create bounded analyzer test fixtures.');
 }
 try {
@@ -130,6 +131,30 @@ try {
         'message' => 'Referenced class Batch675Fixture\\Missing\\UnknownDependency cannot be resolved',
     ], []);
     $assert($unknown === null, 'a genuinely unresolved root-qualified dependency remains unclassified and therefore fails the Doctor check');
+
+    file_put_contents($interpolatedClosureFile, <<<'PHP'
+<?php
+namespace Batch675Fixture;
+final class ClosureStorageContract
+{
+    private function withMutationLock(callable $callback): mixed { return $callback(); }
+    private function persistRecord(string $id, string $first, string $second): void {}
+    public function update(string $id): void
+    {
+        $this->withMutationLock(function () use ($id): void {
+            $message = "Update completed for {$id}";
+            $this->persistRecord($id, 'first', 'second');
+        });
+    }
+}
+PHP);
+    $closureScan = \Tools\Doctor\Scanners\DependencyConsistencyScanner::scan(
+        [$interpolatedClosureFile],
+        new \Tools\Doctor\Scanners\DependencyConsistency\DependencyConsistencyPolicy(
+            roots: [rtrim(dirname($interpolatedClosureFile), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR]
+        )
+    );
+    $assert(($closureScan['issues'] ?? []) === [], 'commas in a closure body after string interpolation are not top-level method arguments: ' . json_encode($closureScan['issues'] ?? []));
 } finally {
     @unlink($aliasFile);
     @unlink($globalFile);
@@ -137,6 +162,7 @@ try {
     @unlink($missingExternalFile);
     @unlink($falseMatchFile);
     @unlink($unknownFile);
+    @unlink($interpolatedClosureFile);
 }
 
 $questionCoverageFile = dirname(__DIR__, 2) . '/app/Services/Shared/QuestionCoverageService.php';
