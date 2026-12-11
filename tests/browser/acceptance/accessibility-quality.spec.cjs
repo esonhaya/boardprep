@@ -91,6 +91,21 @@ async function inspectResponsiveSurface(page, label) {
         tag: element.tagName.toLowerCase(),
         name: (element.getAttribute('aria-label') || element.textContent || element.getAttribute('name') || '').trim().slice(0, 100),
       }));
+    const overflowingElements = [...document.body.querySelectorAll('*')]
+      .filter(visible)
+      .map((element) => ({ element, rect: element.getBoundingClientRect() }))
+      .filter(({ rect }) => rect.left < -1 || rect.right > viewportWidth + 1)
+      .slice(0, 20)
+      .map(({ element, rect }) => ({
+        tag: element.tagName.toLowerCase(),
+        classes: typeof element.className === 'string' ? element.className.slice(0, 120) : '',
+        left: Math.round(rect.left),
+        right: Math.round(rect.right),
+        width: Math.round(rect.width),
+        scrollWidth: element.scrollWidth,
+        clientWidth: element.clientWidth,
+        overflowX: getComputedStyle(element).overflowX,
+      }));
     const undersizedTargets = controls
       .filter((element, index) => {
         const rect = targetRect(element);
@@ -124,6 +139,7 @@ async function inspectResponsiveSurface(page, label) {
       label: surfaceLabel,
       viewportWidth,
       documentWidth: document.documentElement.scrollWidth,
+      overflowingElements,
       clippedControls: clipped,
       undersizedTargets,
       openDialogs,

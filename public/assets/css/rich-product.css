@@ -324,4 +324,4 @@ main#main-content:focus{outline:none}
     .mistake-card-heading { display: grid; }
 }
 
-button.button:not(.button-outline):not(.button-green):not(.button-ghost):not(.button-disabled){--button-fg:#fff;color:#fff}
+button.button:not(.button-outline):not(.button-green):not(.button-ghost):not(.button-disabled):not(.button-danger){--button-fg:#fff;color:#fff}
