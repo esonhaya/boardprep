@@ -23,14 +23,23 @@ require_once __DIR__ . '/academic-review-fixture-helpers.php';
 
 $accountId = 'account-' . substr(hash('sha256', 'boardprep-browser-reviewer-account-v1'), 0, 32);
 $learnerId = 'account-learner-' . substr(hash('sha256', 'boardprep-browser-reviewer-learner-v1'), 0, 32);
+$accessibilityAccountId = 'account-' . substr(hash('sha256', 'boardprep-browser-accessibility-reviewer-account-v1'), 0, 32);
+$accessibilityLearnerId = 'account-learner-' . substr(hash('sha256', 'boardprep-browser-accessibility-reviewer-learner-v1'), 0, 32);
 $reviewerPassword = getenv('BOARDPREP_SYNTHETIC_REVIEWER_PASSWORD');
+$accessibilityReviewerPassword = getenv('BOARDPREP_SYNTHETIC_ACCESSIBILITY_REVIEWER_PASSWORD');
 if (preg_match('/\\Aaccount-[a-f0-9]{32}\\z/', $accountId) !== 1
-    || preg_match('/\\Aaccount-learner-[a-f0-9]{32}\\z/', $learnerId) !== 1) {
+    || preg_match('/\\Aaccount-learner-[a-f0-9]{32}\\z/', $learnerId) !== 1
+    || preg_match('/\\Aaccount-[a-f0-9]{32}\\z/', $accessibilityAccountId) !== 1
+    || preg_match('/\\Aaccount-learner-[a-f0-9]{32}\\z/', $accessibilityLearnerId) !== 1) {
     fwrite(STDERR, "Refusing to seed a synthetic reviewer identity that violates account session validation.\n");
     exit(3);
 }
 if (!is_string($reviewerPassword) || strlen($reviewerPassword) < 32) {
     fwrite(STDERR, "Refusing to seed the synthetic reviewer without a per-run private password.\n");
+    exit(4);
+}
+if (!is_string($accessibilityReviewerPassword) || strlen($accessibilityReviewerPassword) < 32) {
+    fwrite(STDERR, "Refusing to seed the synthetic accessibility reviewer without a per-run private password.\n");
     exit(4);
 }
 $account = new \App\Services\Accounts\AccountRepository();
@@ -47,9 +56,45 @@ if (!$account->create([
     fwrite(STDERR, "Unable to seed the synthetic browser reviewer account.\n");
     exit(3);
 }
+if (!$account->create([
+    'account_id' => $accessibilityAccountId,
+    'learner_id' => $accessibilityLearnerId,
+    'username' => 'b783-accessibility-reviewer',
+    'password_hash' => password_hash($accessibilityReviewerPassword, PASSWORD_DEFAULT),
+    'status' => 'active',
+    'auth_version' => 1,
+    'created_at' => gmdate(DATE_ATOM),
+    'updated_at' => gmdate(DATE_ATOM),
+])) {
+    fwrite(STDERR, "Unable to seed the isolated accessibility reviewer account.\n");
+    exit(3);
+}
 \App\Core\App::storage()->create('academic-reviewer-authorizations', [
     'id' => 'b716-browser-review-grant-synthetic',
     'account_id' => $accountId,
+    'authorization_status' => 'ACTIVE',
+    'qualification_type' => 'SUBJECT_EXPERT',
+    'qualification_reference' => 'SYNTHETIC_TEST_FIXTURE_ONLY',
+    'authorized_by' => 'SYNTHETIC_TEST_FIXTURE_OWNER',
+    'authorized_at' => gmdate(DATE_ATOM),
+    'expires_at' => '2099-12-31T23:59:59+00:00',
+    'scopes' => [
+        [
+            'board_id' => 'let',
+            'subject_id' => 'early-childhood-education',
+            'capabilities' => ['REVIEW', 'SOURCE_REVIEW', 'TAXONOMY_RECONCILE', 'STUDY_LINK'],
+        ],
+        [
+            'board_id' => 'let',
+            'subject_id' => 'technical-vocational-teacher-education',
+            'capabilities' => ['REVIEW', 'SOURCE_REVIEW', 'TAXONOMY_RECONCILE', 'STUDY_LINK'],
+        ],
+    ],
+]);
+
+\App\Core\App::storage()->create('academic-reviewer-authorizations', [
+    'id' => 'b783-browser-accessibility-grant-synthetic',
+    'account_id' => $accessibilityAccountId,
     'authorization_status' => 'ACTIVE',
     'qualification_type' => 'SUBJECT_EXPERT',
     'qualification_reference' => 'SYNTHETIC_TEST_FIXTURE_ONLY',

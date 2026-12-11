@@ -166,6 +166,7 @@ test('credential-bearing browser flows keep private handoffs and traces out of u
   const workflow = fs.readFileSync(path.join(root, '.github/workflows/browser-acceptance.yml'), 'utf8');
   const accountSpec = fs.readFileSync(path.join(root, 'tests/browser/accounts/account-auth.spec.cjs'), 'utf8');
   const reviewerSpec = fs.readFileSync(path.join(root, 'tests/browser/acceptance/academic-review-pilot.spec.cjs'), 'utf8');
+  const accessibilitySpec = fs.readFileSync(path.join(root, 'tests/browser/acceptance/accessibility-quality.spec.cjs'), 'utf8');
   const server = fs.readFileSync(path.join(root, 'tests/browser/server.cjs'), 'utf8');
   const config = fs.readFileSync(path.join(root, 'tests/browser/playwright.config.cjs'), 'utf8');
   const runner = fs.readFileSync(path.join(root, 'tools/run-browser-tests.cjs'), 'utf8');
@@ -179,6 +180,7 @@ test('credential-bearing browser flows keep private handoffs and traces out of u
   assert.match(server, /fs\.rmSync\(privateFixturePath, \{ force: true \}\)/);
   assert.match(server, /crypto\.randomBytes\(32\)\.toString\('base64url'\)/);
   assert.match(server, /academicReviewer:\s*\{/);
+  assert.ok(server.includes('academicAccessibilityReviewer: {'));
   assert.match(server, /accountAuth:\s*\{/);
   assert.match(server, /createBrowserStorageFixture\(path\.join\(applicationRoot, 'storage'\), accountAuthStorage\)/,
     'the longer account lifecycle journey needs a private mutable storage root');
@@ -186,9 +188,13 @@ test('credential-bearing browser flows keep private handoffs and traces out of u
     'account lifecycle rate limits must not affect the synthetic reviewer fixture');
   assert.match(server, /BOARDPREP_ACCOUNT_BROWSER_PORT/);
   assert.match(server, /BOARDPREP_SYNTHETIC_REVIEWER_PASSWORD:\s*syntheticReviewerPassword/);
+  assert.ok(server.includes('BOARDPREP_SYNTHETIC_ACCESSIBILITY_REVIEWER_PASSWORD: syntheticAccessibilityReviewerPassword'));
   assert.match(accountSpec, /trace:\s*'off'/, 'account passwords and recovery codes must not be persisted to failure traces');
   assert.match(reviewerSpec, /trace:\s*'off'/, 'reviewer credentials must not be persisted to failure traces');
   assert.match(reviewerSpec, /credentials\.password/);
+  assert.ok(accessibilitySpec.includes('fixture.academicAccessibilityReviewer'));
+  assert.match(accessibilitySpec, /credentials\.password/);
+  assert.ok(accessibilitySpec.includes("test.use({ trace: 'off', screenshot: 'off' })"));
   assert.doesNotMatch(
     reviewerSpec,
     /locator\(['"]#account-password['"]\)\.fill\(['"][^'"]+['"]\)/,
@@ -196,6 +202,7 @@ test('credential-bearing browser flows keep private handoffs and traces out of u
   );
   const reviewerSeed = fs.readFileSync(path.join(root, 'tests/browser/seed-academic-review-fixture.php'), 'utf8');
   assert.match(reviewerSeed, /BOARDPREP_SYNTHETIC_REVIEWER_PASSWORD/);
+  assert.match(reviewerSeed, /BOARDPREP_SYNTHETIC_ACCESSIBILITY_REVIEWER_PASSWORD/);
   assert.match(reviewerSeed, /account-learner-\[a-f0-9\]\{32\}/);
   assert.match(accountSpec, /fixtureManifestPath = privateFixturePathFor\(evidenceDirectory\)/);
   assert.match(accountSpec, /\(\{\s*authStorage,\s*authSessionStorage\s*\}\s*=\s*readPrivateAccountFixture\(fixtureManifestPath\)\)/,
@@ -239,6 +246,11 @@ test('expected authentication denials are isolated from unexpected browser conso
 test('browser certification has no retries and a flaky result is a failure', () => {
   const config = fs.readFileSync(path.join(root, 'tests/browser/playwright.config.cjs'), 'utf8');
   const runner = fs.readFileSync(path.join(root, 'tools/run-browser-tests.cjs'), 'utf8');
+  assert.match(config, /const explorerIgnore = process\.env\.BOARDPREP_RUN_EXPLORER === '1' \? \[\] : \['\*\*\/explorer\/\*\*'\]/,
+    'the explorer should be included only for its dedicated run mode');
+  const projectIgnores = config.match(/testIgnore:\s*\[\.\.\.explorerIgnore, '\*\*\/accessibility-quality\.spec\.cjs'\]/g) || [];
+  assert.equal(projectIgnores.length, 2,
+    'mobile and desktop browser acceptance must preserve the top-level explorer exclusion');
   assert.match(config, /retries:\s*0/);
   assert.match(config, /trace:\s*'retain-on-failure'/);
   assert.match(runner, /browserReport\.stats\?\.flaky\s*===\s*0/);

@@ -56,6 +56,7 @@ const authSessionStorage = path.join(temporaryRoot, 'auth-sessions');
 const accountAuthStorage = path.join(temporaryRoot, 'account-auth-runtime-storage');
 const accountAuthSessionStorage = path.join(temporaryRoot, 'account-auth-sessions');
 const syntheticReviewerPassword = crypto.randomBytes(32).toString('base64url');
+const syntheticAccessibilityReviewerPassword = crypto.randomBytes(32).toString('base64url');
 createBrowserStorageFixture(path.join(applicationRoot, 'storage'), runtimeStorage);
 createBrowserStorageFixture(path.join(applicationRoot, 'storage'), authStorage);
 createBrowserStorageFixture(path.join(applicationRoot, 'storage'), accountAuthStorage);
@@ -91,6 +92,7 @@ const academicSeed = spawnSync('php', [path.join(applicationRoot, 'tests/browser
     APP_TIMEZONE: 'Asia/Manila',
     BOARDPREP_ACCOUNTS_ENABLED: 'true',
     BOARDPREP_SYNTHETIC_REVIEWER_PASSWORD: syntheticReviewerPassword,
+    BOARDPREP_SYNTHETIC_ACCESSIBILITY_REVIEWER_PASSWORD: syntheticAccessibilityReviewerPassword,
     DB_DRIVER: 'json',
     APP_STORAGE_PATH: authStorage,
     APP_SESSION_PATH: authSessionStorage,
@@ -115,6 +117,10 @@ if (privateFixturePath) {
       academicReviewer: {
         username: 'b716-synthetic-reviewer',
         password: syntheticReviewerPassword,
+      },
+      academicAccessibilityReviewer: {
+        username: 'b783-accessibility-reviewer',
+        password: syntheticAccessibilityReviewerPassword,
       },
       accountAuth: {
         storage: accountAuthStorage,

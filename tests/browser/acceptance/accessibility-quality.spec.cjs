@@ -37,7 +37,7 @@ function syntheticReviewerCredentials() {
     throw new Error('The isolated reviewer credential handoff is not a private regular file.');
   }
   const fixture = JSON.parse(fs.readFileSync(privatePath, 'utf8'));
-  const credentials = fixture.academicReviewer;
+  const credentials = fixture.academicAccessibilityReviewer;
   if (typeof credentials?.username !== 'string'
     || typeof credentials?.password !== 'string'
     || credentials.password.length < 32) {

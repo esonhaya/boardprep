@@ -11,6 +11,7 @@ const evidenceDirectory = path.resolve(
 const resultsDirectory = path.join(evidenceDirectory, 'test-results');
 const privateFixturePath = privateFixturePathFor(evidenceDirectory);
 const accountAuthPort = String(process.env.BOARDPREP_ACCOUNT_BROWSER_PORT || '4176');
+const explorerIgnore = process.env.BOARDPREP_RUN_EXPLORER === '1' ? [] : ['**/explorer/**'];
 process.env.BOARDPREP_ACCOUNT_BROWSER_URL = `http://127.0.0.1:${accountAuthPort}`;
 fs.mkdirSync(resultsDirectory, { recursive: true, mode: 0o700 });
 if (process.platform !== 'win32') {
@@ -22,7 +23,7 @@ process.env.BOARDPREP_BROWSER_PRIVATE_FIXTURE_PATH = privateFixturePath;
 module.exports = defineConfig({
   testDir: __dirname,
   testMatch: /.*\.spec\.cjs$/,
-  testIgnore: process.env.BOARDPREP_RUN_EXPLORER === '1' ? [] : ['**/explorer/**'],
+  testIgnore: explorerIgnore,
   timeout: 90_000,
   expect: {
     timeout: 10_000,
@@ -67,7 +68,7 @@ module.exports = defineConfig({
   projects: [
     {
       name: 'mobile',
-      testIgnore: ['**/accessibility-quality.spec.cjs'],
+      testIgnore: [...explorerIgnore, '**/accessibility-quality.spec.cjs'],
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 390, height: 844 },
@@ -77,7 +78,7 @@ module.exports = defineConfig({
     },
     {
       name: 'desktop',
-      testIgnore: ['**/accessibility-quality.spec.cjs'],
+      testIgnore: [...explorerIgnore, '**/accessibility-quality.spec.cjs'],
       use: {
         ...devices['Desktop Chrome'],
         viewport: { width: 1366, height: 768 },
