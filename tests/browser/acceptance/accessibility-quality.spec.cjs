@@ -246,12 +246,16 @@ test('automated accessibility and responsive sweep across learner and reviewer s
       `${DEVELOPER}/question-audit`, results, responsive
     );
     if (viewport.width === 320) {
-      const dialogPromise = page.waitForEvent('dialog');
+      const dialogPromise = page.waitForEvent('dialog').then(async (dialog) => {
+        const observedDialog = { type: dialog.type(), message: dialog.message() };
+        await dialog.dismiss();
+        return observedDialog;
+      });
       await page.getByRole('button', { name: 'Apply selected' }).click();
-      const dialog = await dialogPromise;
-      expect(dialog.type()).toBe('alert');
-      expect(dialog.message()).toBe('Select at least one question.');
-      await dialog.dismiss();
+      await expect(dialogPromise).resolves.toEqual({
+        type: 'alert',
+        message: 'Select at least one question.',
+      });
     }
     await audit(
       page, testInfo, viewport, 'Question Audit Center detail',

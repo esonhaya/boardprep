@@ -195,6 +195,8 @@ test('credential-bearing browser flows keep private handoffs and traces out of u
   assert.ok(accessibilitySpec.includes('fixture.academicAccessibilityReviewer'));
   assert.match(accessibilitySpec, /credentials\.password/);
   assert.ok(accessibilitySpec.includes("test.use({ trace: 'off', screenshot: 'off' })"));
+  assert.match(accessibilitySpec, /page\.waitForEvent\('dialog'\)\.then\(async \(dialog\) => \{[\s\S]*?await dialog\.dismiss\(\);[\s\S]*?return observedDialog;[\s\S]*?\}\);[\s\S]*?await page\.getByRole\('button', \{ name: 'Apply selected' \}\)\.click\(\);[\s\S]*?await expect\(dialogPromise\)\.resolves\.toEqual\(/,
+    'a native alert must be dismissed before awaiting the Playwright click that opened it');
   assert.doesNotMatch(
     reviewerSpec,
     /locator\(['"]#account-password['"]\)\.fill\(['"][^'"]+['"]\)/,
