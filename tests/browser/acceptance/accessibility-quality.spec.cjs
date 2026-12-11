@@ -186,15 +186,17 @@ async function startAndCompletePractice(page, testInfo, viewport, results, respo
   const setupUrl = `${PUBLIC}/quiz?exam=LET`;
   const setupResponse = await page.goto(setupUrl, { waitUntil: 'domcontentloaded' });
   expect(setupResponse?.status(), 'quiz setup should load').toBe(200);
+  await audit(page, testInfo, viewport, 'quiz setup', setupUrl, results, responsive);
+
   const subject = await page.locator('#quiz-subject option[data-exam="LET"]').first().getAttribute('value');
   expect(subject).toBeTruthy();
   await page.locator('#quiz-subject').selectOption(subject);
   await page.locator('#quiz-count').selectOption('5');
   await page.locator('#quiz-mode').selectOption('practice');
-  await audit(page, testInfo, viewport, 'quiz setup', setupUrl, results, responsive);
 
   await page.getByRole('button', { name: 'Start practice' }).click();
   await expect(page.locator('.quiz-question')).toBeVisible();
+  await expect(page.locator('.quiz-meta')).toContainText('Question 1 / 5');
   await audit(page, testInfo, viewport, 'active practice', page.url(), results, responsive);
 
   for (let index = 0; index < 5; index += 1) {
