@@ -1,0 +1,16 @@
+WORKFLOW=Browser Acceptance
+RUN_ID=48840583627
+ATTEMPT=1
+TESTED_SHA=f503e862529e249f57c71d0fd45111dca721cd17
+JOB=browser
+FAILED_STEP=Run browser acceptance
+EXACT_ERROR=SyntaxError: /home/runner/work/boardprep/boardprep/tests/browser/acceptance/accessibility-quality.spec.cjs: A numeric separator is only allowed between two digits. (287:7)
+FOLLOW_ON_FAILURE=Write exact-SHA browser provenance exited 1 because the browser test process exited 1.
+ROOT_CAUSE=The test evidence object used the unquoted JavaScript property 200_percent_text_scale, which begins with a digit and is invalid syntax. Playwright stopped before test discovery; zero tests executed.
+CLASSIFICATION=TEST_AUTHORING_DEFECT
+APPLICATION_DEFECT=NO
+RUNNER_OR_INFRASTRUCTURE_DEFECT=NO
+CORRECTION=Rename the property to text_scale_200_percent. No assertions were changed or removed.
+REPRODUCTION=The exact tested revision's Playwright command failed during transpilation/parsing at tests/browser/acceptance/accessibility-quality.spec.cjs:287:7.
+VERIFICATION=Pending rerun of remote Browser Acceptance on the corrective candidate; local Node cannot link in this Termux runtime.
+EVIDENCE=browser-ci-manifest.json, GitHub job logs for run 48840583627, and the uploaded CI artifact.

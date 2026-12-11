@@ -1,0 +1,36 @@
+{
+  "captured_at_utc": "2026-12-11T18:02:43.126191+00:00",
+  "runtime_file_count_before": 101,
+  "runtime_file_count_after": 101,
+  "changed_file_count": 2,
+  "changed_paths": [
+    {
+      "path": ".boardprep-cache/question-audit-detail-c3c91934ec489ce0f04682436dfe45941dddec6908a77017.json",
+      "before": {
+        "sha256": "4f92ee4a830e67be3e48177e595c68f96178fa9d226a2e7ea7a147528fcdd81b",
+        "bytes": 32999,
+        "mode": "0o600"
+      },
+      "after": {
+        "sha256": "ac785c398cee6d696663ce79d263a0172377a6711b37892e46961db4fe4db835",
+        "bytes": 36208,
+        "mode": "0o600"
+      }
+    },
+    {
+      "path": "question-audit-review-state.json",
+      "before": {
+        "sha256": "49c23a7ea371983d0486999dcf99eef06d67d7c6a24e7246eec6faf361d35135",
+        "bytes": 710627,
+        "mode": "0o600"
+      },
+      "after": {
+        "sha256": "69aba8f712861bf4a8df7f54f3b90e29e7d8399d01441ade4ff0d4ec0bbc70f0",
+        "bytes": 714859,
+        "mode": "0o600"
+      }
+    }
+  ],
+  "only_expected_q8957_review_state_and_derived_detail_cache_changed": true,
+  "meaning": "The QAC investigation record and the cached detail for that same question changed; no other preexisting runtime file changed."
+}

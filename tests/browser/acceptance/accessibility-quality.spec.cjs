@@ -284,7 +284,7 @@ test('automated accessibility and responsive sweep across learner and reviewer s
     automated_violations: results.reduce((count, result) => count + result.violations.length, 0),
     manual_incomplete_items: results.reduce((count, result) => count + result.incomplete.length, 0),
     reduced_motion_emulated: true,
-    200_percent_text_scale: true,
+    text_scale_200_percent: true,
     human_acceptance: 'NOT_PERFORMED',
   }, testInfo);
 

@@ -1,0 +1,42 @@
+{
+  "schema": "boardprep-batch-783-academic-source-investigation-v1",
+  "batch": 783,
+  "recorded_at_utc": "2026-12-11T17:55:02Z",
+  "question_id": "8957",
+  "board_id": "architecture",
+  "subject_id": "architecture-architectural-design-and-site-planning",
+  "prior_unique_question_inspection": false,
+  "audit_record_content_fingerprint": "a84f270eeb147091c35a5f710fd13f0db3788eca695e4e2a291f8a5624579f68",
+  "status": "AUTOMATED_SOURCE_EVIDENCE_RECORDED_UNVERIFIED",
+  "claim_under_review": "A concept arrangement with an accessible public route from entry to reception and consultation, a separate service route that avoids the waiting area, and an unobstructed fire exit best meets the three constraints expressly stated in the question.",
+  "analysis": "Compared the exact question and four choices. Choice A is the only described arrangement that maintains the stated public route, keeps deliveries on a back-of-house route, and leaves the fire exit path unobstructed. Choice C explicitly makes consultation accessible only by stairs; B and D route deliveries through the waiting area or obstruct/re-purpose the fire exit. The NCDA 2024 revised BP 344 IRR defines an accessible route as continuous and unobstructed. RA 9514 Section 8(a) prohibits blocking marked exit ways. This supports the item’s schematic constraints, not any real project compliance determination.",
+  "sources": [
+    {
+      "title": "2024 Revised Implementing Rules and Regulations Batas Pambansa Blg. 344; Amended IRR BP 344 Official Gazette PDF",
+      "authority": "National Council on Disability Affairs (NCDA), Republic of the Philippines",
+      "url": "https://ncda.gov.ph/revised-2024-rules-and-regulations-implementing-batas-pambansa-344/",
+      "document_url": "https://ncda.gov.ph/wp-content/uploads/2024/08/amended-IRR-BP-344-Official-Gazette.pdf",
+      "locator": "Definition of Terms, “Accessible Route”; NCDA page text lines 1866–1881. The definition describes a continuous, unobstructed path connecting accessible elements and spaces that can be negotiated safely and independently.",
+      "publication_or_effective_date": "2024",
+      "accessed_at_utc": "2026-12-11T17:55:02Z",
+      "applicability": "Directly supports the accessible-route continuity requirement as written in the scenario. It does not establish dimensions or certify an actual plan."
+    },
+    {
+      "title": "Republic Act No. 9514, Fire Code of the Philippines of 2008",
+      "authority": "Congress of the Philippines; statutory text reproduced by LawPhil Project",
+      "url": "https://lawphil.net/statutes/repacts/ra2008/ra_9514_2008.html",
+      "document_id": "Republic Act No. 9514, Section 8(a)",
+      "locator": "Section 8(a), Prohibited Acts: obstruction or blocking of exit ways/access to marked fire-safety areas.",
+      "publication_or_effective_date": "2008-12-19",
+      "accessed_at_utc": "2026-12-11T17:55:02Z",
+      "applicability": "Supports leaving the described fire-exit path unobstructed. It does not prove the arrangement meets all Fire Code or implementing-rule requirements."
+    }
+  ],
+  "result": "SUPPORTED_BY_ACCESSED_SOURCE_FOR_THE_STATED_SCENARIO",
+  "remaining_uncertainty": "The prompt contains no dimensions, site plan, occupancy, route widths, door swings, exit capacity, or other facts needed to assess a real project. Confirm that the 2024 IRR is effective and applicable to the relevant project and verify the current Fire Code IRR with a qualified Philippine architect/fire-safety reviewer.",
+  "required_reviewer_qualification": "Qualified Philippine architect with accessibility-code competence; fire-safety professional for any project-level egress interpretation.",
+  "human_verified": false,
+  "human_approved_corrections_added": 0,
+  "canonical_content_changed": false,
+  "proposal_created": false
+}

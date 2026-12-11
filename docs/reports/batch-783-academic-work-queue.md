@@ -1,6 +1,6 @@
 # Batch 783 academic work queue
 
-The accompanying CSV contains **341 unique question IDs** derived from the
+The accompanying CSV contains **342 unique question IDs** derived from the
 existing Batch 781 evidence register. Duplicate IDs were collapsed into one
 question row; multiple investigations, sources, uncertainty statements, and
 duplicate-group IDs remain on that row. It is a prioritization aid, not an
@@ -12,7 +12,7 @@ questions: 309 duplicate-comparison records, 26 independent calculations, 8
 authoritative-source investigations, one internal inconsistency record, and
 one ambiguity record. The source and calculation methods overlap the final
 two classifications, so do not add those categories as independent question
-counts. The queue classifies 8 questions P1 and 333 P2 for human triage. It
+counts. The queue classifies 9 questions P1 and 333 P2 for human triage. It
 does not claim source support or factual correctness merely because a source
 was opened or a duplicate was compared.
 
@@ -44,6 +44,17 @@ reproducible only when straight-line depreciation and nil residual value are
 assumed. Both proposals stay pending; no item was edited, imported, or
 approved. This is a recheck of two previously inspected questions, so it adds
 **zero new unique question IDs** and **zero new human-verified questions**.
+
+## New Batch 783 item-level source investigation
+
+Q8957 was newly checked against the NCDA's 2024 revised BP 344 IRR and Republic
+Act 9514. The sources support the continuous accessible-route and unobstructed
+fire-exit conditions stated in the schematic scenario; they do not certify a
+real building or establish dimensions. One investigation is persisted through
+the existing Question Audit Center as explicitly unverified. It adds one new
+question ID and one record, with no correction proposal or canonical edit. A
+qualified architect and fire-safety reviewer still need to verify current
+applicability before any real project interpretation.
 
 ## Protected state and review path
 
