@@ -294,22 +294,6 @@ test('automated accessibility and responsive sweep across learner and reviewer s
     }
   }
 
-  const evidence = { axeCoreVersion: require('axe-core/package.json').version, viewports, results, responsive };
-  await testInfo.attach('accessibility-responsive-sweep.json', {
-    body: JSON.stringify(evidence, null, 2),
-    contentType: 'application/json',
-  });
-  recordBrowserEvidence('accessibility-responsive-sweep', {
-    axe_core: evidence.axeCoreVersion,
-    tested_viewports: viewports.map(({ width, height }) => `${width}x${height}`),
-    audited_route_states: results.length,
-    automated_violations: results.reduce((count, result) => count + result.violations.length, 0),
-    manual_incomplete_items: results.reduce((count, result) => count + result.incomplete.length, 0),
-    reduced_motion_emulated: true,
-    text_scale_200_percent: true,
-    human_acceptance: 'NOT_PERFORMED',
-  }, testInfo);
-
   const violations = results.flatMap((result) => result.violations.map((violation) => ({
     viewport: `${result.viewport.width}x${result.viewport.height}`,
     route: result.label,
@@ -322,6 +306,43 @@ test('automated accessibility and responsive sweep across learner and reviewer s
   const focusFailures = results.filter((result) => !result.focus.visible || !result.focus.focusIndicator);
   const undersizedControls = responsive.filter((item) => item.undersizedTargets.length > 0);
   const reducedMotionFailures = responsive.filter((item) => item.reducedMotionAnimations > 0);
+  const evidence = {
+    axeCoreVersion: require('axe-core/package.json').version,
+    viewports,
+    results,
+    responsive,
+    automatedViolations: violations,
+    responsiveFailures: [
+      ...reflowFailures.map((item) => ({ kind: 'reflow', ...item })),
+      ...clippedControls.map((item) => ({ kind: 'clipped_controls', ...item })),
+      ...undersizedControls.map((item) => ({ kind: 'undersized_targets', ...item })),
+      ...reducedMotionFailures.map((item) => ({ kind: 'reduced_motion', ...item })),
+    ],
+    focusFailures: focusFailures.map((result) => ({
+      route: result.label,
+      viewport: result.viewport,
+      focus: result.focus,
+    })),
+  };
+  await testInfo.attach('accessibility-responsive-sweep.json', {
+    body: JSON.stringify(evidence, null, 2),
+    contentType: 'application/json',
+  });
+  recordBrowserEvidence('accessibility-responsive-sweep', {
+    axe_core: evidence.axeCoreVersion,
+    tested_viewports: viewports.map(({ width, height }) => `${width}x${height}`),
+    audited_route_states: results.length,
+    automated_violation_count: violations.length,
+    automated_violations: violations,
+    manual_incomplete_items: results.reduce((count, result) => count + result.incomplete.length, 0),
+    responsive_failure_count: evidence.responsiveFailures.length,
+    responsive_failures: evidence.responsiveFailures,
+    focus_failure_count: focusFailures.length,
+    focus_failures: evidence.focusFailures,
+    reduced_motion_emulated: true,
+    text_scale_200_percent: true,
+    human_acceptance: 'NOT_PERFORMED',
+  }, testInfo);
 
   expect({ violations, reflowFailures, clippedControls, focusFailures, undersizedControls, reducedMotionFailures },
     'Automated WCAG/semantic, keyboard focus, reflow, clipping, target-size, or reduced-motion checks found issues.'

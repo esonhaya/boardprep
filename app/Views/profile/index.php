@@ -56,13 +56,13 @@ $recentTrend = $hasCompletedQuizzes
 
 <?php if (!empty($studyRecommendations)): ?>
 <h3>Recommended Next Steps</h3>
-<ul>
+<ul class="profile-recommendations">
 <?php foreach ($studyRecommendations as $recommendation): ?>
     <li>
         <strong><?= htmlspecialchars((string) ($recommendation["title"] ?? "")) ?></strong>
         —
         <?= htmlspecialchars((string) ($recommendation["reason"] ?? "")) ?>
-        <a
+        <a class="profile-recommendation-link"
             href="<?= htmlspecialchars((string) ($recommendation["action"] ?? "/quiz")) ?>"
             aria-label="<?= htmlspecialchars((string) ($recommendation["label"] ?? "Start practice")) ?>"
         >
